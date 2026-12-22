@@ -26,7 +26,7 @@ export interface Verdict {
   counterexamples: Failure[];
 }
 
-function copyRepo(repo: string, cwd: string) {
+export function copyRepo(repo: string, cwd: string) {
   for (const name of readdirSync(repo)) {
     if (name === '.git' || name.startsWith('.afterhours-')) continue;
     cpSync(join(repo, name), join(cwd, name), { recursive: true, verbatimSymlinks: true });

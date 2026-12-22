@@ -3,8 +3,12 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=22.18.0" },
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
+    "night": "node src/night/index.ts",
+    "resume": "node src/night/index.ts --resume",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --coverage"
   },
@@ -13,5 +17,8 @@
     "@vitest/coverage-v8": "^4.0.0",
     "typescript": "^5.9.0",
     "vitest": "^4.0.0"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.9.0"
   }
 }
