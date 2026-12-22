@@ -11,14 +11,16 @@ Afterhours checks JavaScript and TypeScript functions for date bugs that a UTC-o
 
 ## Run it
 
-Use Linux or WSL2 with Node 22.18+, npm alongside Node, system Git, installed project and target dependencies, and a configured `tirion` CLI available for noninteractive repairs. Run these commands from the Afterhours root. The example assumes a sibling checkout of the [demo app](https://github.com/RuthiKode/afterhours-demo-app), a subscription and payment-reminder library with **deliberately seeded bugs**, not a discovery benchmark.
+Use Linux or WSL2 with Node 22.18+, npm alongside Node, system Git, installed project and target dependencies, and a configured `tirion` CLI available for noninteractive repairs. Run these commands from the Afterhours root. The example assumes you checked out the [demo app](https://github.com/RuthiKode/afterhours-demo-app), a subscription and payment-reminder library with **deliberately seeded bugs**, at `~/afterhours-demo-app`.
+
+Pass `--target` a directory **name**, not a path. It must name a real directory directly under your home directory, not a symlink. Start with an ASCII letter or digit and use only letters, digits, dots, underscores and hyphens. For example, use `demo` for `~/demo`; `/home/x/demo` and `../demo` are rejected.
 
 ```sh
 # One pass
-npm run night -- --target ../afterhours-demo-app
+npm run night -- --target afterhours-demo-app
 
 # Alternatively, start a new six-hour run
-npm run night -- --target ../afterhours-demo-app --hours 6 --interval-minutes 20
+npm run night -- --target afterhours-demo-app --hours 6 --interval-minutes 20
 
 # Continue the latest interrupted run, or report on it at any time
 npm run resume
@@ -39,7 +41,7 @@ The target directory must contain `afterhours.targets.json`. A minimal example:
 }
 ```
 
-Use relative module and `allowedFiles` paths inside the target. By default only the module may change. Use distinct export names for distinct patch filenames. Optional `zones` on a case or target narrow the initial probe, not verification.
+Use relative module and `allowedFiles` paths inside the target, such as `./src/billing.ts`. After an optional `./`, each slash-separated segment must start with an ASCII letter, digit or underscore and contain only those characters, dots and hyphens. Symlinks are not allowed. By default only the module may change. Use distinct export names for distinct patch filenames. Optional `zones` on a case or target narrow the initial probe, not verification.
 
 Timed runs log idle periods between cycles. A changed Git HEAD triggers a fresh queue; otherwise Afterhours rechecks accepted patches without calling Tirion and retries escalated items at most twice per night. Uncommitted changes alone don't trigger a full scan. The deadline stops new work between items, not an item already running.
 
@@ -47,7 +49,7 @@ Timed runs log idle periods between cycles. A changed Git HEAD triggers a fresh 
 
 ## Crash recovery
 
-`runs/latest.json` points to the most recently started run. Afterhours writes Omega checkpoints and queue state to a temporary file and renames it to `state.json`. Resume restores the cursor, cycle, original deadline and scheduled wake time. A saved decision counts even if the process died before advancing the cursor. An interrupted step can run again, including a billable repair call. Resume only after the old process stops; starting another night changes the latest pointer.
+`runs/latest.json` points to the most recently started run. Afterhours writes Omega checkpoints and queue state to a temporary file and renames it to `state.json`. State stores the target name, not its path. Resume looks it up again under your home directory; start a new run for older state files containing a path. Resume restores the cursor, cycle, original deadline and scheduled wake time. A saved decision counts even if the process died before advancing the cursor. An interrupted step can run again, including a billable repair call. Resume only after the old process stops; starting another night changes the latest pointer.
 
 ## Limits
 

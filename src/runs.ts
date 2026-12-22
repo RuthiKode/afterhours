@@ -4,8 +4,9 @@ import { basename, resolve, sep } from 'node:path';
 
 // Run artifacts are direct children, never links (including dangling ones).
 export function runPath(base: string, name: string) {
-  const path = resolve(base, name);
-  if (realpathSync(base) !== base || basename(name) !== name || !path.startsWith(base + sep) ||
+  if (!/^[A-Za-z0-9_%][A-Za-z0-9._%-]*$/.test(name)) throw new Error('Invalid run path');
+  const path = resolve(base, basename(name));
+  if (realpathSync(base) !== base || !path.startsWith(base + sep) ||
       lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error('Invalid run path');
   }
@@ -20,7 +21,7 @@ export function openRun(root: string, create: boolean) {
   if (typeof id !== 'string' || !/^\d{1,16}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) {
     throw new Error('Invalid run id');
   }
-  const dir = runPath(base, id);
+  const dir = runPath(base, basename(id));
   if (create) mkdirSync(dir);
   return { base, id, dir };
 }

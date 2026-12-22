@@ -9,6 +9,7 @@ import { night } from '../src/night/index.ts';
 vi.mock('node:timers/promises', () => ({ setTimeout: vi.fn(async () => {}) }));
 
 let root: string, repo: string, fake: string;
+const runNight = (name?: string) => night(name, [fake], join(root, 'runs'), {}, root);
 const read = (path: string) => readFileSync(path, 'utf8');
 const sample = { args: ['2027-01-01'], expected: '2027-01-01', zones: ['UTC'] };
 const target = { module: 'dates.mjs', exportName: 'save', cases: [sample], kind: 'calendar-date',
@@ -34,6 +35,7 @@ appendFileSync('${root}/tasks', JSON.stringify(task)+'\\n');
 if (process.env.KILL && task.includes('Counterexamples') && !existsSync('${root}/killed')) {
   writeFileSync('${root}/killed', 'yes');
   process.kill(process.ppid, 'SIGKILL');
+  process.exit(0);
 }
 if (!process.env.KILL && !existsSync('${root}/retry')) { writeFileSync('${root}/retry',''); process.exit(75); }
 writeFileSync('other.js','bad change');
@@ -74,7 +76,7 @@ console.log('{}');`);
       commit();
     }
   });
-  const dir = await night(repo, [fake], join(root, 'runs'), { hours: 1.5, intervalMinutes: 20 });
+  const dir = await night('repo', [fake], join(root, 'runs'), { hours: 1.5, intervalMinutes: 20 }, root);
   expect(read(join(root, 'tasks'))).toBe('sbbbbbb');
   expect(read(join(dir, 'patches/save.diff'))).toContain('+export const save');
   expect(JSON.parse(read(join(dir, '4-0.json')))).toMatchObject({ decision: 'accept', attempts: [],
@@ -86,7 +88,13 @@ console.log('{}');`);
 it('survives a kill during idle and stops cleanly on TERM and INT', async () => {
   writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([{ kind: 'needs-human', exportName: 'x' }]));
   const runs = join(root, 'runs');
-  const start = (...args: string[]) => spawn(process.execPath, [resolve('src/night/index.ts'), ...args], { cwd: root });
+  const start = (...args: string[]) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { main } from ${JSON.stringify(resolve('src/night/index.ts'))};
+      await main(process.cwd());
+    `, '--', ...args], { cwd: root });
+    return { child, exited: once(child, 'exit') };
+  };
   const latest = join(runs, 'latest.json');
   const wait = async (ready: () => boolean) => {
     for (let i = 0; i < 300 && !ready(); i++) await new Promise(r => setTimeout(r, 20));
@@ -94,20 +102,24 @@ it('survives a kill during idle and stops cleanly on TERM and INT', async () => 
   };
   const dir = () => join(runs, JSON.parse(read(latest)));
   const events = () => read(join(dir(), 'events.jsonl'));
-  const first = start('--target', repo, '--hours', '1', '--interval-minutes', '10');
+  const first = start('--target', 'repo', '--hours', '1', '--interval-minutes', '10');
   try {
     await wait(() => existsSync(latest) && existsSync(join(dir(), 'events.jsonl')) && events().includes('idle'));
   } finally {
-    first.kill('SIGKILL');
-    await once(first, 'exit');
+    first.child.kill('SIGKILL');
+    expect(await first.exited).toEqual([null, 'SIGKILL']);
   }
   const checkpoint = read(join(dir(), 'state.json'));
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-    const child = start('--resume');
-    try { await wait(() => events().includes(`"pid":${child.pid}`)); }
-    finally {
+    const { child, exited } = start('--resume');
+    try {
+      await wait(() => events().split('\n').slice(0, -1).some(line => {
+        const entry = JSON.parse(line);
+        return entry.event === 'resume' && entry.pid === child.pid;
+      }));
+    } finally {
       child.kill(signal);
-      expect(await once(child, 'exit')).toEqual([0, null]);
+      expect(await exited).toEqual([0, null]);
     }
   }
   expect(read(join(dir(), 'state.json'))).toBe(checkpoint);
@@ -135,7 +147,7 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 appendFileSync('${root}/tasks', JSON.stringify(readFileSync('task.md', 'utf8')) + '\\n');
 writeFileSync('billing.ts', readFileSync('billing.ts', 'utf8').replace(/new Date.*/, 'd;'));
 console.log('{}');`);
-    const dir = await night(repo, [fake], join(root, 'runs'));
+    const dir = await runNight('repo');
     const records = [0, 1, 2, 3, 4].map(i => JSON.parse(read(join(dir, `${i}.json`))));
     expect(records.map(r => r.decision)).toEqual(['accept', 'pass', 'needs-human', 'harness-error', 'harness-error']);
     expect(records[0]).toMatchObject({ module: './billing.ts', export: 'saveDueDate',
@@ -163,7 +175,7 @@ import { writeFileSync, readFileSync } from 'node:fs';
 writeFileSync('${root}/last', readFileSync('task.md'));
 writeFileSync('dates.mjs', "export const save = () => '2027-01-01';\\n");
 console.log('{}');`);
-    const dir = await night(repo, [fake], join(root, 'runs'));
+    const dir = await runNight('repo');
     const record = JSON.parse(read(join(dir, '0.json')));
     expect(record.decision).toBe('escalate');
     expect(record.attempts[0].verdict.counterexamples).toMatchObject([good, target.heldOut[0]]);
@@ -182,7 +194,7 @@ const file = 'afterhours.targets.json';
 writeFileSync('${root}/public', readFileSync(file));
 writeFileSync(file, '[]');
 console.log('{}');`);
-  const dir = await night(repo, [fake], join(root, 'runs'));
+  const dir = await runNight('repo');
   const manifest = JSON.parse(read(join(root, 'public')));
   expect(manifest.targets[2].cases).toEqual([sample]);
   expect(JSON.stringify(manifest)).not.toContain('heldOut');
@@ -202,7 +214,7 @@ else {
   console.log(JSON.stringify({ session_id: 'partial', outcome: 'incomplete' }));
   process.exitCode = 1;
 }`);
-  const dir = await night(repo, [fake], join(root, 'runs'));
+  const dir = await runNight('repo');
   const record = JSON.parse(read(join(dir, '0.json')));
   expect(record.decision).toBe('escalate');
   expect(record.attempts).toMatchObject([
@@ -219,19 +231,30 @@ else {
 
 it('requires a directory with a regular local manifest before starting', async () => {
   const runs = join(root, 'runs');
-  await expect(night(fake, [fake], runs)).rejects.toThrow('directory');
+  await expect(runNight('fake.mjs')).rejects.toThrow('directory');
   const manifest = join(repo, 'afterhours.targets.json');
   rmSync(manifest);
-  await expect(night(repo, [fake], runs)).rejects.toThrow('afterhours.targets.json');
+  await expect(runNight('repo')).rejects.toThrow('afterhours.targets.json');
   symlinkSync(fake, manifest);
-  await expect(night(repo, [fake], runs)).rejects.toThrow('local');
+  await expect(runNight('repo')).rejects.toThrow('local');
   expect(existsSync(runs)).toBe(false);
 });
 
-it('rejects targets resolving outside the home and workspace parent', async () => {
-  const link = join(root, 'outside');
-  symlinkSync('/', link);
-  await expect(night(link, [fake], join(root, 'runs'))).rejects.toThrow('outside allowed');
+it('rejects an absolute CLI target with a clear error before opening a run', () => {
+  const result = spawnSync(process.execPath, [resolve('src/night/index.ts'), '--target', '/home/x/demo'],
+    { cwd: root, encoding: 'utf8' });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('directory name directly under your home directory');
+  expect(existsSync(join(root, 'runs'))).toBe(false);
+});
+
+it('accepts only direct directory names under home', async () => {
+  for (const name of [repo, '/home/x/demo', '../repo', './repo', 'sub/repo', 'a\\repo', '.repo', '-repo', 'a b', '']) {
+    await expect(runNight(name)).rejects.toThrow('directory name');
+  }
+  symlinkSync(repo, join(root, 'alias'));
+  await expect(runNight('alias')).rejects.toThrow('symlink');
+  expect(existsSync(join(root, 'runs'))).toBe(false);
 });
 
 it('rejects forged run pointers and linked run directories', async () => {
@@ -240,46 +263,61 @@ it('rejects forged run pointers and linked run directories', async () => {
   const latest = join(runs, 'latest.json');
   for (const id of ['../repo', repo, 'run', ['run']]) {
     writeFileSync(latest, JSON.stringify(id));
-    await expect(night(undefined, [fake], runs)).rejects.toThrow('Invalid run id');
+    await expect(runNight()).rejects.toThrow('Invalid run id');
   }
   const id = '1797953706780-4c2898bf-a3f7-4bea-879a-4fe8de49e6d8';
   symlinkSync(repo, join(runs, id));
   writeFileSync(latest, JSON.stringify(id));
-  await expect(night(undefined, [fake], runs)).rejects.toThrow('Invalid run path');
+  await expect(runNight()).rejects.toThrow('Invalid run path');
 });
 
-it('rejects traversal in previous decisions on resume', async () => {
-  const runs = join(root, 'runs');
+it('stores only the name and rejects forged paths and previous decisions on resume', async () => {
   writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([{ kind: 'needs-human', exportName: 'x' }]));
-  const dir = await night(repo, [fake], runs);
+  const dir = await runNight('repo');
   const path = join(dir, 'state.json');
   const state = JSON.parse(read(path));
+  expect(state.repo).toBe('repo');
+  writeFileSync(path, JSON.stringify({ ...state, done: false, repo }));
+  await expect(runNight()).rejects.toThrow('directory name');
   writeFileSync(path, JSON.stringify({ ...state, done: false, cycle: 2, index: 0, latest: { 0: '../latest.json' } }));
-  await expect(night(undefined, [fake], runs)).rejects.toThrow('Invalid decision name');
+  await expect(runNight()).rejects.toThrow('Invalid decision name');
 });
 
 it('blocks traversal, external symlinks and unsafe patch names before probing or repairing', async () => {
   symlinkSync(fake, join(repo, 'link.mjs'));
-  const unsafe = [{ module: '../fake.mjs' }, { module: fake }, { module: 'link.mjs' },
+  symlinkSync(repo, join(repo, 'alias'));
+  writeFileSync(join(repo, 'bad name.mjs'), 'export const save = d => d;');
+  const unsafe = [{ module: 'bad name.mjs' }, { allowedFiles: ['bad name.mjs'] },
+    { module: 'alias/dates.mjs' }, { module: 'a//dates.mjs' }, { allowedFiles: ['../fake.mjs'] },
+    { allowedFiles: 'dates.mjs' }, { module: '../fake.mjs' }, { module: fake }, { module: 'link.mjs' },
     { export: '../save' }, { exportName: '/save' }, { allowedFiles: ['link.mjs'] }];
   writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify(unsafe.map(fields => ({ ...target, ...fields }))));
-  const dir = await night(repo, [fake], join(root, 'runs'));
+  const dir = await runNight('repo');
   for (const i of unsafe.keys()) expect(JSON.parse(read(join(dir, `${i}.json`))).decision).toBe('harness-error');
   expect(existsSync(join(root, 'calls'))).toBe(false);
   expect(existsSync(join(root, 'tasks'))).toBe(false);
+});
+
+it('accepts nested module and allowed file names', async () => {
+  mkdirSync(join(repo, 'src'));
+  const module = './src/save-date_v2.mjs';
+  writeFileSync(join(repo, module), 'export const save = d => d;');
+  writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([{ ...target, module, allowedFiles: [module] }]));
+  const dir = await runNight('repo');
+  expect(JSON.parse(read(join(dir, '0.json')))).toMatchObject({ module, decision: 'pass' });
 });
 
 it('logs unexpected case errors and continues', async () => {
   writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([
     { ...target, module: null }, { ...target, exportName: 'correct' },
   ]));
-  const dir = await night(repo, [fake], join(root, 'runs'));
+  const dir = await runNight('repo');
   expect(read(join(dir, 'events.jsonl'))).toContain('case-error');
   expect(JSON.parse(read(join(dir, '1.json'))).decision).toBe('pass');
 });
 
 it('queues targets, backs off, supplies public feedback and escalates two rejected diffs', async () => {
-  const dir = await night(repo, [fake], join(root, 'runs'));
+  const dir = await runNight('repo');
   const events = read(join(dir, 'events.jsonl'));
   expect(events).toContain('needs-human');
   expect(events).toContain('backoff');
@@ -292,16 +330,16 @@ it('queues targets, backs off, supplies public feedback and escalates two reject
   const tasks = read(join(root, 'tasks'));
   expect(tasks).not.toContain('2028-02-29');
   expect(tasks).toContain('Forbidden changes: other.js');
-  await night(undefined, [fake], join(root, 'runs'));
+  await runNight();
   expect(read(join(root, 'tasks'))).toBe(tasks);
 }, 20000);
 
 it('resumes after SIGKILL inside the second repair without replaying committed steps', () => {
   const run = (target?: string) => spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { night } from ${JSON.stringify(resolve('src/night/index.ts'))};
-    console.log(await night(${JSON.stringify(target)}, [${JSON.stringify(fake)}]));
+    console.log(await night(${JSON.stringify(target)}, [${JSON.stringify(fake)}], 'runs', {}, process.cwd()));
   `], { cwd: root, encoding: 'utf8', env: { ...process.env, KILL: '1' } });
-  const killed = run(repo);
+  const killed = run('repo');
   expect(killed.signal, killed.stderr).toBe('SIGKILL');
   const resumed = run();
   expect(resumed.status, resumed.stderr).toBe(0);
