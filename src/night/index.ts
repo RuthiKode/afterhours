@@ -37,6 +37,7 @@ async function runCase(state: State, dir: string, command: string[], log: Log) {
     toolStep(name, { name, description: name, inputSchema: { type: 'object' }, execute }, { arguments: {} });
   const check = async () => {
     const attempt = attempts.at(-1)!;
+    if (attempt.error) return { retry: attempts.length < 2 };
     attempt.verdict = await verify({ repoPath: repo, target: job, patch: attempt.patch,
       originalFailures: state.failures, heldOut: job.heldOut ?? [], allowedFiles: job.allowedFiles ?? [job.module] });
     return { retry: attempt.verdict.decision === 'reject' && attempts.length < 2 };
@@ -51,7 +52,7 @@ async function runCase(state: State, dir: string, command: string[], log: Log) {
     }), agentStep('repair', worker), tool('verify', check), agentStep('repair2', worker), tool('verify2', check),
     tool('record', async () => {
       const verdict = attempts.at(-1)?.verdict;
-      const decision = !verdict ? 'pass' : verdict.decision === 'accept' ? 'accept' : 'escalate';
+      const decision = !attempts.length ? 'pass' : verdict?.decision === 'accept' ? 'accept' : 'escalate';
       save(join(dir, `${index}.json`), { job, failures: state.failures, attempts, decision });
       log('decision', { decision });
       return { recorded: true };
@@ -68,7 +69,7 @@ async function runCase(state: State, dir: string, command: string[], log: Log) {
   const app = createOmega({ tools: flow.tools, providers: [{ id: 'tirion', supports: ['text'], async generate() {
     const attempt = await repair(repo, join(dir, '.afterhours-work'), job, state.failures, attempts.at(-1), command, log);
     attempts.push(attempt);
-    return { content: 'Patch ready for verification.' };
+    return { content: attempt.error ?? 'Patch ready for verification.' };
   } }] });
   const runner = new AgentWorkflowRunner({ runtime: app.runtime, agents: [worker.spec], onEvent(event) {
     const { checkpoint, kind, nodeId } = event;
@@ -102,7 +103,13 @@ export async function night(target: string | undefined, command = ['tirion'], ro
   while (state.index < state.queue.length) {
     const job = state.queue[state.index];
     if (job.kind === 'needs-human') log('needs-human', { exportName: job.exportName });
-    else if (state.checkpoint?.phase !== 'finished') await runCase(state, dir, command, log);
+    else if (state.checkpoint?.phase !== 'finished') {
+      try {
+        await runCase(state, dir, command, log);
+      } catch (error) {
+        log('case-error', { error: String(error) });
+      }
+    }
     state.index++;
     state.checkpoint = undefined;
     state.failures = [];

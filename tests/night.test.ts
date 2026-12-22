@@ -1,8 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as timers from 'node:timers/promises';
 import { night } from '../src/night/index.ts';
+
+vi.mock('node:timers/promises', () => ({ setTimeout: vi.fn(async () => {}) }));
 
 let root: string, repo: string, fake: string;
 const read = (path: string) => readFileSync(path, 'utf8');
@@ -11,6 +14,7 @@ const target = { module: 'dates.mjs', exportName: 'save', cases: [sample], kind:
   heldOut: [{ args: ['2028-02-29'], expected: '2028-02-29' }] };
 
 beforeEach(() => {
+  vi.clearAllMocks();
   root = mkdtempSync(resolve('.fixture-'));
   repo = join(root, 'repo');
   mkdirSync(repo);
@@ -37,11 +41,62 @@ console.log(JSON.stringify({ session_id: 's', outcome: 'done', usage: { tokens: 
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+it('keeps public targets in scratch and includes manifest edits in the rejected patch', async () => {
+  writeFileSync(fake, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from 'node:fs';
+const file = 'afterhours.targets.json';
+writeFileSync('${root}/public', readFileSync(file));
+writeFileSync(file, '[]');
+console.log('{}');`);
+  const dir = await night(repo, [fake], join(root, 'runs'));
+  const manifest = JSON.parse(read(join(root, 'public')));
+  expect(manifest.targets[2].cases).toEqual([sample]);
+  expect(JSON.stringify(manifest)).not.toContain('heldOut');
+  expect(read(join(repo, 'afterhours.targets.json'))).toContain('heldOut');
+  expect(JSON.parse(read(join(dir, '2.json'))).attempts[0].patch).toContain('afterhours.targets.json');
+});
+
+it('records incomplete and malformed repairs and probes the next case', async () => {
+  writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([{ ...target,
+    cases: [sample, { ...sample, expected: '2028-02-29' }] }]));
+  writeFileSync(fake, `#!/usr/bin/env node
+import { existsSync, writeFileSync } from 'node:fs';
+console.error('x'.repeat(10000) + 'diagnostic');
+if (existsSync('${root}/first')) console.log('bad json');
+else {
+  writeFileSync('${root}/first', '');
+  console.log(JSON.stringify({ session_id: 'partial', outcome: 'incomplete' }));
+  process.exitCode = 1;
+}`);
+  const dir = await night(repo, [fake], join(root, 'runs'));
+  const record = JSON.parse(read(join(dir, '0.json')));
+  expect(record.decision).toBe('escalate');
+  expect(record.attempts).toMatchObject([
+    { session_id: 'partial', outcome: 'incomplete', error: expect.stringContaining('1') },
+    { error: expect.stringContaining('JSON') },
+  ]);
+  for (const attempt of record.attempts) {
+    expect(attempt.stderr).toContain('diagnostic');
+    expect(attempt.stderr.length).toBeLessThan(10000);
+  }
+  expect(JSON.parse(read(join(dir, '1.json'))).decision).toBe('pass');
+});
+
+it('logs unexpected case errors and continues', async () => {
+  writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([
+    { ...target, module: null }, { ...target, exportName: 'correct' },
+  ]));
+  const dir = await night(repo, [fake], join(root, 'runs'));
+  expect(read(join(dir, 'events.jsonl'))).toContain('case-error');
+  expect(JSON.parse(read(join(dir, '1.json'))).decision).toBe('pass');
+});
+
 it('queues targets, backs off, supplies public feedback and escalates two rejected diffs', async () => {
   const dir = await night(repo, [fake], join(root, 'runs'));
   const events = read(join(dir, 'events.jsonl'));
   expect(events).toContain('needs-human');
   expect(events).toContain('backoff');
+  expect(timers.setTimeout).toHaveBeenCalledWith(30_000);
   expect(JSON.parse(read(join(dir, '1.json'))).decision).toBe('pass');
   const record = JSON.parse(read(join(dir, '2.json')));
   expect(record.decision).toBe('escalate');

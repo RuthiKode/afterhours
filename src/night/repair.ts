@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { copyRepo, type Target, type TestCase, type Verdict } from '../verify/index.ts';
@@ -12,6 +12,8 @@ export interface Job extends Target {
 }
 export interface Attempt {
   patch: string;
+  error?: string;
+  stderr?: string;
   session_id?: string;
   outcome?: string;
   usage?: unknown;
@@ -45,7 +47,10 @@ export async function repair(repo: string, cwd: string, job: Job, failures: Prob
     mkdirSync(cwd);
     try {
       copyRepo(repo, cwd);
-      rmSync(join(cwd, 'afterhours.targets.json'));
+      const manifest = join(cwd, 'afterhours.targets.json');
+      const targets = JSON.parse(readFileSync(manifest, 'utf8'), (key, value) => key === 'heldOut' ? undefined : value);
+      rmSync(manifest);
+      writeFileSync(manifest, JSON.stringify(targets));
       writeFileSync(join(cwd, 'task.md'), task(job, failures, previous), { flag: 'wx' });
       git('init', '-q');
       git('add', '-f', '--all');
@@ -53,16 +58,27 @@ export async function repair(repo: string, cwd: string, job: Job, failures: Prob
       const result = spawnSync(command[0], [...command.slice(1), '--prompt', '@task.md', '--mode', 'build',
         '--format', 'result-json', '--prompt-permission-mode', 'fail-on-ask', '--timeout', '900'],
       { cwd, encoding: 'utf8', timeout: 930_000, maxBuffer: 16_777_216 });
-      if (result.error) throw result.error;
-      if (result.status === 75 || /quota|rate.limit|too many requests/i.test(result.stderr + result.stdout)) {
-        if (retry >= 3) throw new Error('Repair quota retries exhausted');
-        const ms = 1000 * 2 ** retry;
+      const quota = result.status === 75 || /quota|rate.limit|too many requests/i.test(result.stderr + result.stdout);
+      const ms = [30_000, 120_000, 600_000][retry];
+      if (quota && ms) {
         log('backoff', { ms });
         await delay(ms);
         continue;
       }
-      if (result.status !== 0) throw new Error(`Repair exited ${result.status}: ${result.stderr}`);
-      const { session_id, outcome, usage } = JSON.parse(result.stdout);
+      const error = quota ? 'Repair quota retries exhausted' : result.error?.message ??
+        (result.status !== 0 ? `Repair exited ${result.status ?? result.signal}` : undefined);
+      const stderr = result.stderr?.slice(-4096) ?? '';
+      let report;
+      try {
+        report = JSON.parse(result.stdout);
+      } catch {
+        report = null;
+      }
+      if (!report || typeof report !== 'object' || Array.isArray(report)) {
+        return { patch: '', error: error ?? 'Invalid repair JSON', stderr };
+      }
+      const { session_id, outcome, usage } = report;
+      if (error) return { patch: '', session_id, outcome, usage, error, stderr };
       git('add', '-f', '--all');
       const patch = git('diff', '--cached', '--no-renames', before);
       return { patch, session_id, outcome, usage };
