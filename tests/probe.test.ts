@@ -1,5 +1,7 @@
 import { execSync } from 'node:child_process';
 import { expect, it } from 'vitest';
+import { resolve } from 'node:path';
+import { invoke } from '../src/probe/worker.ts';
 import { probe } from '../src/probe/index.ts';
 
 const date = '2027-01-10';
@@ -10,6 +12,14 @@ const dates = {
 const functions = {
   modulePath: 'tests/fixtures/functions.ts', args: [], expected: null, zones: ['UTC'],
 };
+
+it('invokes the worker in process and reports missing exports', async () => {
+  const call = (exportName: string) => invoke(JSON.stringify({
+    modulePath: resolve(dates.modulePath), args: dates.args, exportName,
+  }));
+  expect(await call('utc')).toEqual({ actual: date, error: null });
+  expect((await call('missing')).error).toContain('Not a function');
+});
 
 it.each(['midnight', 'noon'])('exposes the local %s shift in both Pacific zones', async (exportName) => {
   const results = await probe({ ...dates, exportName });

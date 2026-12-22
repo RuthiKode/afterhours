@@ -1,9 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import type { Outcome, ProbeInput } from './index.ts';
 
-async function invoke(): Promise<Outcome> {
+export async function invoke(payload: string): Promise<Outcome> {
   try {
-    const { modulePath, exportName, args }: Pick<ProbeInput, 'modulePath' | 'exportName' | 'args'> = JSON.parse(process.argv[2]);
+    const { modulePath, exportName, args }: Pick<ProbeInput, 'modulePath' | 'exportName' | 'args'> = JSON.parse(payload);
     const exports = await import(pathToFileURL(modulePath).href);
     const fn = exports[exportName];
     if (typeof fn !== 'function') throw new TypeError(`Not a function: ${exportName}`);
@@ -16,6 +16,8 @@ async function invoke(): Promise<Outcome> {
   }
 }
 
-const result = await invoke();
-if (process.send) process.send(result);
-else console.log(JSON.stringify(result));
+if (import.meta.main) {
+  const result = await invoke(process.argv[2]);
+  if (process.send) process.send(result);
+  else console.log(JSON.stringify(result));
+}

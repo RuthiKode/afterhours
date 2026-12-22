@@ -12,6 +12,7 @@ export interface ProbeInput {
   expected: Json;
   zones: readonly string[];
   timeoutMs?: number;
+  cwd?: string;
 }
 
 export interface Outcome {
@@ -33,10 +34,11 @@ function quote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function evaluate(zone: string, payload: string, timeoutMs: number): Promise<Outcome> {
+function evaluate(zone: string, payload: string, timeoutMs: number, cwd?: string): Promise<Outcome> {
   return new Promise((done) => {
     const child = fork(worker, [payload], {
       env: { ...process.env, TZ: zone },
+      cwd,
       execArgv: [],
       stdio: 'ignore',
     });
@@ -69,7 +71,7 @@ export async function probe(input: ProbeInput): Promise<ProbeResult[]> {
   const pending = zones.entries();
   async function consume() {
     for (const [index, zone] of pending) {
-      const outcome = await evaluate(zone, payload, timeoutMs);
+      const outcome = await evaluate(zone, payload, timeoutMs, input.cwd);
       results[index] = {
         zone, args, expected, ...outcome,
         pass: outcome.error === null && isDeepStrictEqual(outcome.actual, expected),
