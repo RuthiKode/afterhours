@@ -1,10 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { openRun, runPath, writeArtifact } from '../runs.ts';
-import { gitPath } from '../executables.ts';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agent, agentStep, AgentWorkflowRunner, createOmega, defineWorkflow, inputStep,
@@ -181,13 +179,36 @@ async function runCase(state: State, repo: string, dir: string, command: string[
   if (result.status !== 'succeeded') throw new Error(JSON.stringify(result.steps.at(-1)));
 }
 
+function gitFile(repo: string, name: string) {
+  let path = join(repo, '.git');
+  for (const part of name.split('/')) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+    path = join(path, part);
+  }
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return undefined;
+  return readFileSync(path, 'utf8').replace(/\r?\n$/, '');
+}
+
+const commitId = /^[0-9a-f]{40}$/i;
+
 function head(name: string, home: string) {
-  const cwd = targetDirectory(name, home);
+  const repo = targetDirectory(name, home);
   try {
-    return execFileSync(gitPath, ['rev-parse', '--verify', 'HEAD'], { cwd, encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const value = gitFile(repo, 'HEAD');
+    if (!value) return null;
+    if (commitId.test(value)) return value;
+    const ref = /^ref: (refs\/[\w.-]+(?:\/[\w.-]+)*)$/.exec(value)?.[1];
+    if (!ref || ref.includes('..') || ref.endsWith('.') ||
+      ref.split('/').some(part => part.startsWith('.') || part.endsWith('.lock'))) return null;
+
+    const loose = gitFile(repo, ref);
+    if (loose !== undefined) return commitId.test(loose) ? loose : null;
+    for (const line of gitFile(repo, 'packed-refs')?.split(/\r?\n/) ?? []) {
+      if (line.slice(40) === ` ${ref}` && commitId.test(line.slice(0, 40))) return line.slice(0, 40);
+    }
+    return null;
   } catch {
-    return null; // A plain directory has no commit to watch.
+    return null; // Git metadata may be unreadable or disappear between checks.
   }
 }
 

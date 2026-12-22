@@ -48,6 +48,55 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+const sha = '0123456789abcdef'.repeat(2) + '01234567';
+
+async function watchedCommit() {
+  writeFileSync(join(repo, 'afterhours.targets.json'), '[]');
+  const dir = await runNight('repo');
+  return JSON.parse(read(join(dir, 'state.json'))).commit;
+}
+
+it('prefers a loose ref over an older packed commit', async () => {
+  const git = join(repo, '.git');
+  mkdirSync(join(git, 'refs/heads/topic'), { recursive: true });
+  writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/topic/v1.2-fix\n');
+  writeFileSync(join(git, 'refs/heads/topic/v1.2-fix'), `${sha}\n`);
+  writeFileSync(join(git, 'packed-refs'), `${'a'.repeat(40)} refs/heads/topic/v1.2-fix\n`);
+  expect(await watchedCommit()).toBe(sha);
+});
+
+it('matches the exact packed ref without a loose refs directory', async () => {
+  const git = join(repo, '.git');
+  mkdirSync(git);
+  writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/main\n');
+  writeFileSync(join(git, 'packed-refs'),
+    `# pack-refs with: peeled\n${'b'.repeat(40)} refs/heads/main-old\n${sha} refs/heads/main\n`);
+  expect(await watchedCommit()).toBe(sha);
+});
+
+it('reads a detached HEAD', async () => {
+  mkdirSync(join(repo, '.git'));
+  writeFileSync(join(repo, '.git/HEAD'), `${sha}\n`);
+  expect(await watchedCommit()).toBe(sha);
+});
+
+it('does not inherit the parent repository commit for a plain directory', async () => {
+  expect(await watchedCommit()).toBeNull();
+});
+
+it('rejects a ref that traverses outside .git even when it points to a commit id', async () => {
+  mkdirSync(join(repo, '.git/refs/heads'), { recursive: true });
+  writeFileSync(join(repo, '.git/HEAD'), 'ref: refs/heads/../../../outside\n');
+  writeFileSync(join(repo, 'outside'), sha);
+  expect(await watchedCommit()).toBeNull();
+});
+
+it.each([sha.slice(1), `${sha}0`, `g${sha.slice(1)}`, `${sha}\nextra`])('rejects malformed HEAD %s', async value => {
+  mkdirSync(join(repo, '.git'));
+  writeFileSync(join(repo, '.git/HEAD'), value);
+  expect(await watchedCommit()).toBeNull();
+});
+
 it('checks accepted diffs without repair, caps escalation retries and reloads a new HEAD', async () => {
   vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(['UTC', 'Asia/Tokyo']);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
