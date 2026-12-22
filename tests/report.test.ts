@@ -17,9 +17,10 @@ const decision = { job, decision: 'accept', failures: [{ zone: 'Asia/Tokyo' }], 
 
 beforeEach(() => {
   root = mkdtempSync(resolve('.fixture-'));
-  dir = join(root, 'run');
+  const id = '1797953706780-4c2898bf-a3f7-4bea-879a-4fe8de49e6d8';
+  dir = join(root, id);
   mkdirSync(dir);
-  writeFileSync(join(root, 'latest.json'), '"run"');
+  writeFileSync(join(root, 'latest.json'), JSON.stringify(id));
   writeFileSync(join(dir, 'state.json'), 'not valid');
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });

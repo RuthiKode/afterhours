@@ -228,6 +228,36 @@ it('requires a directory with a regular local manifest before starting', async (
   expect(existsSync(runs)).toBe(false);
 });
 
+it('rejects targets resolving outside the home and workspace parent', async () => {
+  const link = join(root, 'outside');
+  symlinkSync('/', link);
+  await expect(night(link, [fake], join(root, 'runs'))).rejects.toThrow('outside allowed');
+});
+
+it('rejects forged run pointers and linked run directories', async () => {
+  const runs = join(root, 'runs');
+  mkdirSync(runs);
+  const latest = join(runs, 'latest.json');
+  for (const id of ['../repo', repo, 'run', ['run']]) {
+    writeFileSync(latest, JSON.stringify(id));
+    await expect(night(undefined, [fake], runs)).rejects.toThrow('Invalid run id');
+  }
+  const id = '1797953706780-4c2898bf-a3f7-4bea-879a-4fe8de49e6d8';
+  symlinkSync(repo, join(runs, id));
+  writeFileSync(latest, JSON.stringify(id));
+  await expect(night(undefined, [fake], runs)).rejects.toThrow('Invalid run path');
+});
+
+it('rejects traversal in previous decisions on resume', async () => {
+  const runs = join(root, 'runs');
+  writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([{ kind: 'needs-human', exportName: 'x' }]));
+  const dir = await night(repo, [fake], runs);
+  const path = join(dir, 'state.json');
+  const state = JSON.parse(read(path));
+  writeFileSync(path, JSON.stringify({ ...state, done: false, cycle: 2, index: 0, latest: { 0: '../latest.json' } }));
+  await expect(night(undefined, [fake], runs)).rejects.toThrow('Invalid decision name');
+});
+
 it('blocks traversal, external symlinks and unsafe patch names before probing or repairing', async () => {
   symlinkSync(fake, join(repo, 'link.mjs'));
   const unsafe = [{ module: '../fake.mjs' }, { module: fake }, { module: 'link.mjs' },
@@ -267,12 +297,13 @@ it('queues targets, backs off, supplies public feedback and escalates two reject
 }, 20000);
 
 it('resumes after SIGKILL inside the second repair without replaying committed steps', () => {
-  const run = (...args: string[]) => spawnSync(process.execPath, [resolve('src/night/index.ts'), ...args], {
-    cwd: root, encoding: 'utf8', env: { ...process.env, AFTERHOURS_REPAIR_COMMAND: fake, KILL: '1' },
-  });
-  const killed = run('--target', repo);
+  const run = (target?: string) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { night } from ${JSON.stringify(resolve('src/night/index.ts'))};
+    console.log(await night(${JSON.stringify(target)}, [${JSON.stringify(fake)}]));
+  `], { cwd: root, encoding: 'utf8', env: { ...process.env, KILL: '1' } });
+  const killed = run(repo);
   expect(killed.signal, killed.stderr).toBe('SIGKILL');
-  const resumed = run('--resume');
+  const resumed = run();
   expect(resumed.status, resumed.stderr).toBe(0);
   expect(read(join(root, 'calls'))).toBe('p');
   const tasks = read(join(root, 'tasks')).trim().split('\n');

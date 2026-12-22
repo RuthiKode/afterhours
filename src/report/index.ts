@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { openRun, runPath, writeArtifact } from '../runs.ts';
 import { fileURLToPath } from 'node:url';
 import type { Attempt, Job } from '../night/repair.ts';
 import { coordinates } from './zones.ts';
@@ -15,7 +15,7 @@ const escape = (s: unknown) => String(s).replaceAll('&', '&amp;').replaceAll('<'
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const read = (path: string) => readFileSync(path, 'utf8');
 const name = ({ job }: Decision) => escape([job.module, job.exportName].filter(Boolean).join(' / '));
-const list = (zones: Set<string>) => `${zones.size} · ${[...zones].sort().map(escape).join(', ') || 'none'}`;
+const list = (zones: Set<string>) => `${zones.size} · ${[...zones].sort((a, b) => a.localeCompare(b)).map(escape).join(', ') || 'none'}`;
 
 function tokens(attempt: Attempt) {
   type Counts = { tokens?: number; total_tokens?: number; input_tokens?: number; output_tokens?: number };
@@ -96,16 +96,15 @@ function timeline(events: Event[]) {
 }
 
 export function report(root = 'runs') {
-  const id = JSON.parse(read(join(root, 'latest.json')));
-  const dir = join(root, id);
-  const path = join(dir, 'events.jsonl');
+  const { id, dir } = openRun(root, false);
+  const path = runPath(dir, 'events.jsonl');
   const events: Event[] = [];
   for (const line of existsSync(path) ? read(path).split('\n') : []) {
     if (!line) continue;
     try { events.push(JSON.parse(line)); } catch { /* Interrupted JSONL append. */ }
   }
   const files = readdirSync(dir).filter(f => /^(?:\d+-)?\d+\.json$/.test(f));
-  const history: Decision[] = files.map(f => JSON.parse(read(join(dir, f))))
+  const history: Decision[] = files.map(f => JSON.parse(read(runPath(dir, f))))
     .sort((a, b) => (a.cycle ?? 1) - (b.cycle ?? 1));
   const full = events.findLast(e => e.event === 'cycle' && e.mode === 'full');
   const latest = new Map<string, Decision>();
@@ -123,8 +122,7 @@ export function report(root = 'runs') {
   const status = !end ? 'Unfinished' : end.pending ? `Deadline reached · ${end.pending} pending` : 'Complete';
   const metrics = [[current.length, 'functions'], [accepted, 'accepted'], [human.length, 'need review'], [count, 'Tirion tokens']];
   const summary = `${status} · ${metrics.map(m => m.join(' ')).join(' · ')}`;
-  const out = join(dir, 'report.html');
-  writeFileSync(out, `<!doctype html><html lang="en"><meta charset="utf-8">
+  const out = writeArtifact(dir, 'report.html', `<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <title>Afterhours · Morning report</title><style>${style}</style><body>
