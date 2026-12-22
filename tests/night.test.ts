@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as timers from 'node:timers/promises';
@@ -39,7 +40,80 @@ writeFileSync('other.js','bad change');
 console.log(JSON.stringify({ session_id: 's', outcome: 'done', usage: { tokens: 5 } }));
 `, { mode: 0o755 });
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(timers.setTimeout).mockReset().mockResolvedValue(undefined);
+  rmSync(root, { recursive: true, force: true });
+});
+
+it('checks accepted diffs without repair, caps escalation retries and reloads a new HEAD', async () => {
+  vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(['UTC', 'Asia/Tokyo']);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+  const commit = () => {
+    git('add', '.');
+    git('-c', 'user.email=test@example.org', '-c', 'user.name=test', 'commit', '-qm', 'fixture');
+  };
+  git('init', '-q');
+  const manifest = join(repo, 'afterhours.targets.json');
+  writeFileSync(manifest, JSON.stringify([target, { ...target, exportName: 'broken' }]));
+  writeFileSync(join(repo, 'dates.mjs'), `export const save = () => 'bad';\nexport const broken = () => 'bad';\n`);
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+  commit();
+  writeFileSync(fake, `#!/usr/bin/env node
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+const good = readFileSync('task.md','utf8').includes(':save ');
+appendFileSync('${root}/tasks', good ? 's' : 'b');
+if (good) writeFileSync('dates.mjs', readFileSync('dates.mjs','utf8').replace("() => 'bad'",'d => d'));
+console.log('{}');`);
+  let now = Date.now(), sleeps = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  vi.mocked(timers.setTimeout).mockImplementation(async ms => {
+    now += Number(ms);
+    if (++sleeps === 4) {
+      writeFileSync(manifest, JSON.stringify([{ ...target, kind: 'needs-human' }]));
+      commit();
+    }
+  });
+  const dir = await night(repo, [fake], join(root, 'runs'), { hours: 1.5, intervalMinutes: 20 });
+  expect(read(join(root, 'tasks'))).toBe('sbbbbbb');
+  expect(read(join(dir, 'patches/save.diff'))).toContain('+export const save');
+  expect(JSON.parse(read(join(dir, '4-0.json')))).toMatchObject({ decision: 'accept', attempts: [],
+    recheck: { verdict: { decision: 'accept' } }, after: ['UTC', 'Asia/Tokyo'] });
+  expect(JSON.parse(read(join(dir, '5-0.json'))).decision).toBe('needs-human');
+  expect(JSON.parse(read(join(dir, 'state.json')))).toMatchObject({ done: true, cycle: 5, deadline: now });
+}, 30000);
+
+it('survives a kill during idle and stops cleanly on TERM and INT', async () => {
+  writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([{ kind: 'needs-human', exportName: 'x' }]));
+  const runs = join(root, 'runs');
+  const start = (...args: string[]) => spawn(process.execPath, [resolve('src/night/index.ts'), ...args], { cwd: root });
+  const latest = join(runs, 'latest.json');
+  const wait = async (ready: () => boolean) => {
+    for (let i = 0; i < 300 && !ready(); i++) await new Promise(r => setTimeout(r, 20));
+    expect(ready()).toBe(true);
+  };
+  const dir = () => join(runs, JSON.parse(read(latest)));
+  const events = () => read(join(dir(), 'events.jsonl'));
+  const first = start('--target', repo, '--hours', '1', '--interval-minutes', '10');
+  try {
+    await wait(() => existsSync(latest) && existsSync(join(dir(), 'events.jsonl')) && events().includes('idle'));
+  } finally {
+    first.kill('SIGKILL');
+    await once(first, 'exit');
+  }
+  const checkpoint = read(join(dir(), 'state.json'));
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    const child = start('--resume');
+    try { await wait(() => events().includes(`"pid":${child.pid}`)); }
+    finally {
+      child.kill(signal);
+      expect(await once(child, 'exit')).toEqual([0, null]);
+    }
+  }
+  expect(read(join(dir(), 'state.json'))).toBe(checkpoint);
+  expect(events().match(/"event":"decision"/g)).toHaveLength(1);
+  expect(events().match(/"event":"idle"/g)).toHaveLength(1);
+}, 20000);
 
 it('accepts one real patch for all failing dates and skips healthy, manual and broken targets', async () => {
   const zones = vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(['UTC', 'Asia/Tokyo']);
@@ -141,6 +215,28 @@ else {
   }
   expect(record.job.cases).toHaveLength(2);
   expect(record.failures).toHaveLength(1);
+});
+
+it('requires a directory with a regular local manifest before starting', async () => {
+  const runs = join(root, 'runs');
+  await expect(night(fake, [fake], runs)).rejects.toThrow('directory');
+  const manifest = join(repo, 'afterhours.targets.json');
+  rmSync(manifest);
+  await expect(night(repo, [fake], runs)).rejects.toThrow('afterhours.targets.json');
+  symlinkSync(fake, manifest);
+  await expect(night(repo, [fake], runs)).rejects.toThrow('local');
+  expect(existsSync(runs)).toBe(false);
+});
+
+it('blocks traversal, external symlinks and unsafe patch names before probing or repairing', async () => {
+  symlinkSync(fake, join(repo, 'link.mjs'));
+  const unsafe = [{ module: '../fake.mjs' }, { module: fake }, { module: 'link.mjs' },
+    { export: '../save' }, { exportName: '/save' }, { allowedFiles: ['link.mjs'] }];
+  writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify(unsafe.map(fields => ({ ...target, ...fields }))));
+  const dir = await night(repo, [fake], join(root, 'runs'));
+  for (const i of unsafe.keys()) expect(JSON.parse(read(join(dir, `${i}.json`))).decision).toBe('harness-error');
+  expect(existsSync(join(root, 'calls'))).toBe(false);
+  expect(existsSync(join(root, 'tasks'))).toBe(false);
 });
 
 it('logs unexpected case errors and continues', async () => {

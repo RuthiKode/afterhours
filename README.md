@@ -1,0 +1,60 @@
+# Afterhours
+
+Afterhours checks JavaScript and TypeScript functions for date bugs that a UTC-only test suite can miss. For example, converting local midnight to an ISO timestamp can move a billing date back one day in Tokyo. Afterhours asks Tirion for a fix, tries to disprove it, and saves a diff for review rather than applying it to your checkout.
+
+## The four steps
+
+1. **Probe.** Run each visible example in a fresh Node process per time zone. Compare the result with the manifest's expected value and record failures with reproduction commands.
+2. **Repair.** Give headless Tirion the visible failures in a disposable copy. Remove held-out cases from the scratch manifest and redact private dates from feedback.
+3. **Verify.** Apply the diff in a fresh copy. Reject out-of-scope changes, including edits to tests or the manifest. Check original failures, visible and held-out examples across Node's supported zones, and run the target's `npm test` in UTC. A rejection can send counterexamples back for one more attempt.
+4. **Record.** Save decisions, attempts and counterexamples in `runs/<id>/`. Accepted diffs go in `patches/<export>.diff`. Review the report before using a patch; a later check can find a regression.
+
+## Run it
+
+Use Linux or WSL2 with Node 22.18+, npm alongside Node, system Git, installed project and target dependencies, and a configured `tirion` CLI available for noninteractive repairs. Run these commands from the Afterhours root. The example assumes a sibling checkout of the [demo app](https://github.com/RuthiKode/afterhours-demo-app), a subscription and payment-reminder library with **deliberately seeded bugs**, not a discovery benchmark.
+
+```sh
+# One pass
+npm run night -- --target ../afterhours-demo-app
+
+# Alternatively, start a new six-hour run
+npm run night -- --target ../afterhours-demo-app --hours 6 --interval-minutes 20
+
+# Continue the latest interrupted run, or report on it at any time
+npm run resume
+npm run report
+```
+
+The target directory must contain `afterhours.targets.json`. A minimal example:
+
+```json
+{
+  "targets": [{
+    "module": "./billing.ts",
+    "export": "saveDueDate",
+    "kind": "calendar-date",
+    "cases": [{ "args": ["2027-01-10"], "expected": "2027-01-10" }],
+    "heldOut": [{ "args": ["2028-02-29"], "expected": "2028-02-29" }]
+  }]
+}
+```
+
+Use relative module and `allowedFiles` paths inside the target. By default only the module may change. Use distinct export names for distinct patch filenames. Optional `zones` on a case or target narrow the initial probe, not verification.
+
+Timed runs log idle periods between cycles. A changed Git HEAD triggers a fresh queue; otherwise Afterhours rechecks accepted patches without calling Tirion and retries escalated items at most twice per night. Uncommitted changes alone don't trigger a full scan. The deadline stops new work between items, not an item already running.
+
+`npm run report` prints a summary and the path to `runs/<id>/report.html`. The self-contained report uses decision files and `events.jsonl` for the before/after map, patch history, review queue, token counts and restart timeline. Unknown results are not passes.
+
+## Crash recovery
+
+`runs/latest.json` points to the most recently started run. Afterhours writes Omega checkpoints and queue state to a temporary file and renames it to `state.json`. Resume restores the cursor, cycle, original deadline and scheduled wake time. A saved decision counts even if the process died before advancing the cursor. An interrupted step can run again, including a billable repair call. Resume only after the old process stops; starting another night changes the latest pointer.
+
+## Limits
+
+- **No read sandbox.** Scratch copies isolate ordinary edits, not filesystem access. Target modules, tests and repair tools run with your permissions. Only use trusted checkouts. Treat run files as sensitive; redaction isn't a confidentiality boundary.
+- The manifest supplies the functions and expected semantics. Afterhours doesn't infer whether a value means a calendar day, instant or scheduled local time. Mark ambiguous entries `"status": "needs-human"` to skip automated repair.
+- Acceptance means the recorded checks passed, not that the fix is universally correct. Inspect escalations, regressions and harness errors manually. The workflow doesn't publish changes or run a cloud quality gate.
+
+## Tools used
+
+Tirion wrote the code. Claude Code wrote the spec and prompts, drove Tirion, installed dependencies and reviewed results.

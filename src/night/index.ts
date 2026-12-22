@@ -1,6 +1,11 @@
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { gitPath } from '../executables.ts';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agent, agentStep, AgentWorkflowRunner, createOmega, defineWorkflow, inputStep,
   outputStep, toolStep, workflowEdge, type AgentWorkflowCheckpoint } from '@future-agi/omega-core';
@@ -9,6 +14,14 @@ import { verify } from '../verify/index.ts';
 import { repair, type Attempt, type Job, type Log } from './repair.ts';
 
 interface State {
+  cycle: number;
+  deadline?: number;
+  interval: number;
+  wake?: number;
+  commit: string | null;
+  latest: Record<number, string>;
+  retries: Record<string, number>;
+  done?: boolean;
   repo: string;
   queue: Job[];
   index: number;
@@ -22,14 +35,51 @@ function save(path: string, value: unknown) {
   renameSync(path + '.tmp', path);
 }
 
+function targetDirectory(target: string) {
+  const repo = realpathSync(resolve(target));
+  if (!statSync(repo).isDirectory()) throw new Error('Expected a target directory');
+  manifestPath(repo);
+  return repo;
+}
+
+function manifestPath(repo: string) {
+  const file = join(repo, 'afterhours.targets.json');
+  if (!lstatSync(file).isFile()) throw new Error('Expected a local afterhours.targets.json');
+  return file;
+}
+
+function targetFile(repo: string, name: string) {
+  if (typeof name !== 'string' || isAbsolute(name) || name.includes('\\') || name.split('/').includes('..')) {
+    throw new Error('Expected a relative target file');
+  }
+  const file = realpathSync(resolve(repo, name));
+  const path = relative(repo, file);
+  if (!path || path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path) || !statSync(file).isFile()) {
+    throw new Error('Expected a file inside the target');
+  }
+  return file;
+}
+
+function validateJob(repo: string, job: Job) {
+  if (typeof job.exportName !== 'string' || !/^[\w$]+$/.test(job.exportName)) throw new Error('Invalid export name');
+  if (job.module !== undefined || (job.kind !== 'needs-human' && job.status !== 'needs-human')) {
+    targetFile(repo, job.module);
+  }
+  for (const file of job.allowedFiles ?? []) targetFile(repo, file);
+}
+
 function jobs(repo: string): Job[] {
-  const manifest = JSON.parse(readFileSync(join(repo, 'afterhours.targets.json'), 'utf8'));
+  const manifest = JSON.parse(readFileSync(manifestPath(repo), 'utf8'));
   const targets: (Omit<Job, 'exportName'> & { export: string; exportName?: string })[] =
     Array.isArray(manifest) ? manifest : manifest.targets;
   return targets.map(target => ({ ...target, exportName: target.export ?? target.exportName }));
 }
 
-function record(state: State, dir: string, log: Log, decision: string) {
+function decisionFile({ cycle, index }: State) {
+  return cycle === 1 ? `${index}.json` : `${cycle}-${index}.json`;
+}
+
+function record(state: State, dir: string, log: Log, decision: string, recheck?: Attempt) {
   const { queue, index, failures, attempts } = state;
   const job = queue[index];
   const summary = {
@@ -37,8 +87,27 @@ function record(state: State, dir: string, log: Log, decision: string) {
     failingZonesBefore: new Set(failures.map(f => f.zone)).size,
     failingZonesAfter: decision === 'accept' || decision === 'pass' ? 0 : null,
   };
-  save(join(dir, `${index}.json`), { job, failures, attempts, ...summary });
-  log('decision', summary);
+  const patch = recheck?.patch ?? attempts.at(-1)?.patch;
+  if (decision === 'accept' && patch && !recheck) {
+    const name = encodeURIComponent(job.exportName);
+    const folder = join(dir, 'patches');
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, `${name}.diff`);
+    writeFileSync(path + '.tmp', patch);
+    renameSync(path + '.tmp', path);
+  }
+  const file = decisionFile(state);
+  const before = [...new Set(job.cases?.flatMap(c => c.zones ?? job.zones ?? Intl.supportedValuesOf('timeZone')))];
+  const after = decision === 'accept' || recheck ? [...new Set([...Intl.supportedValuesOf('timeZone'),
+    ...failures.map(f => f.zone), ...[...job.cases, ...job.heldOut ?? []].flatMap(c => c.zones ?? [])])] : undefined;
+  save(join(dir, file), { job, failures, attempts, recheck, before, after, cycle: state.cycle, ...summary });
+  log('decision', { ...summary, file });
+}
+
+function verifyPatch(state: State, patch: string) {
+  const job = state.queue[state.index];
+  return verify({ repoPath: state.repo, target: job, patch, originalFailures: state.failures,
+    heldOut: job.heldOut ?? [], allowedFiles: job.allowedFiles ?? [job.module] });
 }
 
 async function runCase(state: State, dir: string, command: string[], log: Log) {
@@ -50,15 +119,14 @@ async function runCase(state: State, dir: string, command: string[], log: Log) {
   const check = async () => {
     const attempt = attempts.at(-1)!;
     if (attempt.error) return { retry: attempts.length < 2 };
-    attempt.verdict = await verify({ repoPath: repo, target: job, patch: attempt.patch,
-      originalFailures: state.failures, heldOut: job.heldOut ?? [], allowedFiles: job.allowedFiles ?? [job.module] });
+    attempt.verdict = await verifyPatch(state, attempt.patch);
     return { retry: attempt.verdict.decision === 'reject' && attempts.length < 2 };
   };
   const flow = defineWorkflow({ name: `case-${index}`, steps: [
     inputStep(), tool('probe', async () => {
       state.failures = [];
       for (const sample of job.cases) {
-        const results = await probe({ ...sample, modulePath: resolve(repo, job.module), cwd: repo,
+        const results = await probe({ ...sample, modulePath: targetFile(repo, job.module), cwd: repo,
           exportName: job.exportName, zones: sample.zones ?? job.zones ?? Intl.supportedValuesOf('timeZone') });
         state.failures.push(...results.filter(r => !r.pass));
       }
@@ -99,27 +167,45 @@ async function runCase(state: State, dir: string, command: string[], log: Log) {
   if (result.status !== 'succeeded') throw new Error(JSON.stringify(result.steps.at(-1)));
 }
 
-export async function night(target: string | undefined, command = ['tirion'], root = 'runs') {
-  const latest = join(root, 'latest.json');
-  const id = target ? `${Date.now()}-${randomUUID()}` : JSON.parse(readFileSync(latest, 'utf8'));
-  const dir = resolve(root, id);
-  const path = join(dir, 'state.json');
-  const state: State = target ? { repo: resolve(target), queue: jobs(target), index: 0, attempts: [], failures: [] }
-    : JSON.parse(readFileSync(path, 'utf8'));
-  const log: Log = (event, data) => appendFileSync(join(dir, 'events.jsonl'),
-    JSON.stringify({ timestamp: new Date().toISOString(), index: state.index, event, ...data }) + '\n');
-  if (target) {
-    mkdirSync(dir, { recursive: true });
-    save(path, state);
-    save(latest, id);
+function head(repo: string) {
+  try {
+    return execFileSync(gitPath, ['rev-parse', '--verify', 'HEAD'], { cwd: repo, encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null; // A plain directory has no commit to watch.
   }
-  log(target ? 'start' : 'resume');
-  while (state.index < state.queue.length) {
-    const job = state.queue[state.index];
+}
+
+async function processItem(state: State, dir: string, command: string[], log: Log) {
+  const job = state.queue[state.index];
+  const previous = state.latest[state.index];
+  const key = JSON.stringify([job.module, job.exportName]);
+  const file = decisionFile(state);
+  // A decision is itself a durable commit, even if killed before advancing the cursor.
+  if (!existsSync(join(dir, file))) {
+    try {
+      validateJob(state.repo, job);
+    } catch (error) {
+      log('case-error', { error: String(error) });
+      record(state, dir, log, 'harness-error');
+      state.latest[state.index] = file;
+      return;
+    }
+    if (previous) {
+      const last = JSON.parse(readFileSync(join(dir, previous), 'utf8'));
+      if (last.decision === 'accept' || last.recheck) {
+        state.failures = last.failures;
+        const patch = last.recheck?.patch ?? last.attempts.at(-1).patch;
+        log('reverify', { exportName: job.exportName });
+        const verdict = await verifyPatch(state, patch);
+        record(state, dir, log, verdict.decision === 'accept' ? 'accept' : 'regression', { patch, verdict });
+      } else if (last.decision !== 'escalate' || state.retries[key] >= 2) return;
+      else log('retry', { exportName: job.exportName, retry: (state.retries[key] ?? 0) + 1 });
+    }
     if (job.status === 'needs-human' || job.kind === 'needs-human') {
       log('needs-human', { exportName: job.exportName });
       record(state, dir, log, 'needs-human');
-    } else if (state.checkpoint?.phase !== 'finished') {
+    } else if (!existsSync(join(dir, file))) {
       try {
         await runCase(state, dir, command, log);
       } catch (error) {
@@ -127,19 +213,83 @@ export async function night(target: string | undefined, command = ['tirion'], ro
         record(state, dir, log, 'harness-error');
       }
     }
-    state.index++;
-    state.checkpoint = undefined;
-    state.failures = [];
-    state.attempts = [];
-    save(path, state);
   }
-  log('complete');
+  if (previous && !JSON.parse(readFileSync(join(dir, file), 'utf8')).recheck) {
+    state.retries[key] = (state.retries[key] ?? 0) + 1;
+  }
+  state.latest[state.index] = file;
+}
+
+export async function night(target: string | undefined, command = ['tirion'], root = 'runs',
+  { hours = 0, intervalMinutes = 20 } = {}) {
+  if (target !== undefined) target = targetDirectory(target);
+  const latest = join(root, 'latest.json');
+  const id = target ? `${Date.now()}-${randomUUID()}` : JSON.parse(readFileSync(latest, 'utf8'));
+  const dir = resolve(root, id);
+  const path = join(dir, 'state.json');
+  const state: State = { cycle: 1, latest: {}, retries: {}, interval: intervalMinutes * 60_000,
+    ...(target ? { repo: target, queue: jobs(target), index: 0, attempts: [], failures: [],
+      deadline: hours ? Date.now() + hours * 3_600_000 : undefined, commit: head(target) }
+      : JSON.parse(readFileSync(path, 'utf8'))) };
+  if (!target && !state.done) state.repo = targetDirectory(state.repo);
+  const log: Log = (event, data) => appendFileSync(join(dir, 'events.jsonl'),
+    JSON.stringify({ timestamp: new Date().toISOString(), index: state.index, cycle: state.cycle, event, ...data }) + '\n');
+  if (target) {
+    mkdirSync(dir, { recursive: true });
+    save(path, state);
+    save(latest, id);
+  }
+  log(target ? 'start' : 'resume', { pid: process.pid, deadline: state.deadline });
+  if (state.done) return dir;
+  if (target) log('cycle', { mode: 'full', commit: state.commit, size: state.queue.length });
+  const expired = () => state.deadline !== undefined && Date.now() >= state.deadline;
+  while (!expired()) {
+    if (state.index < state.queue.length) {
+      await processItem(state, dir, command, log);
+      state.index++;
+      state.checkpoint = undefined;
+      state.failures = [];
+      state.attempts = [];
+      save(path, state);
+      continue;
+    }
+    if (!state.deadline || expired()) break;
+    if (!state.wake) {
+      state.wake = Math.min(state.deadline, Date.now() + state.interval);
+      save(path, state);
+      log('idle', { wake: new Date(state.wake).toISOString() });
+    }
+    const remaining = state.wake - Date.now();
+    if (remaining > 0) await sleep(Math.min(remaining, 2_147_483_647));
+    if (Date.now() < state.wake || expired()) continue;
+    const commit = head(state.repo);
+    const changed = commit !== state.commit;
+    if (changed) {
+      state.queue = jobs(state.repo);
+      state.latest = {};
+      state.commit = commit;
+    }
+    state.wake = undefined;
+    state.cycle++;
+    state.index = 0;
+    save(path, state);
+    log('cycle', { mode: changed ? 'full' : 'check', commit, size: state.queue.length });
+  }
+  state.done = true;
+  save(path, state);
+  log('complete', { pending: state.queue.length - state.index });
   return dir;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [, , mode, target] = process.argv;
-  if (mode !== '--resume' && !(mode === '--target' && target)) throw new Error('Expected --target <path>');
+  const { values } = parseArgs({ options: { target: { type: 'string' }, resume: { type: 'boolean' },
+    hours: { type: 'string' }, 'interval-minutes': { type: 'string' } } });
+  if (!!values.resume === !!values.target) throw new Error('Expected --target <path> or --resume');
+  const hours = Number(values.hours ?? 0);
+  const intervalMinutes = Number(values['interval-minutes'] ?? 20);
+  if (![hours, intervalMinutes].every(Number.isFinite) || (values.hours !== undefined && hours <= 0)
+    || intervalMinutes * 60_000 < 1) throw new Error('Expected positive hours and interval');
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(0));
   const command = process.env.AFTERHOURS_REPAIR_COMMAND;
-  console.log(await night(mode === '--resume' ? undefined : target, command ? [command] : undefined));
+  console.log(await night(values.target, command ? [command] : undefined, 'runs', { hours, intervalMinutes }));
 }

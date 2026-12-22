@@ -8,6 +8,7 @@
   },
   "scripts": {
     "night": "node src/night/index.ts",
+    "report": "node src/report/index.ts",
     "resume": "node src/night/index.ts --resume",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --coverage"

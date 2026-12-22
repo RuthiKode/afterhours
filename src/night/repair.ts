@@ -1,3 +1,4 @@
+import { gitPath } from '../executables.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,7 +43,7 @@ function task(job: Job, failures: ProbeResult[], previous?: Attempt) {
 
 export async function repair(repo: string, cwd: string, job: Job, failures: ProbeResult[],
   previous: Attempt | undefined, command: string[], log: Log): Promise<Attempt> {
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  const git = (...args: string[]) => execFileSync(gitPath, args, { cwd, encoding: 'utf8' });
   for (let retry = 0; ; retry++) {
     rmSync(cwd, { recursive: true, force: true });
     mkdirSync(cwd);

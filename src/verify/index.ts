@@ -1,3 +1,4 @@
+import { gitPath, npmCli } from '../executables.ts';
 import { spawnSync } from 'node:child_process';
 import { cpSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
@@ -35,7 +36,7 @@ export function copyRepo(repo: string, cwd: string) {
 
 function apply(cwd: string, patch: string, allowed: readonly string[]) {
   function git(args: string[], input?: string) {
-    const result = spawnSync('git', args, { cwd, input, encoding: 'utf8' });
+    const result = spawnSync(gitPath, args, { cwd, input, encoding: 'utf8' });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr || `git ${args[0]} failed`);
     return result.stdout;
@@ -93,7 +94,7 @@ export async function verify(input: VerifyInput): Promise<Verdict> {
     stage = 'probe';
     counterexamples.push(...await checkCases(cwd, input));
     stage = 'tests';
-    const result = spawnSync('npm', ['test'], {
+    const result = spawnSync(process.execPath, [npmCli, 'test'], {
       cwd, encoding: 'utf8', timeout: 120_000,
       env: { ...process.env, TZ: 'UTC', npm_config_offline: 'true' },
     });
