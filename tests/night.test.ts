@@ -41,6 +41,66 @@ console.log(JSON.stringify({ session_id: 's', outcome: 'done', usage: { tokens: 
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+it('accepts one real patch for all failing dates and skips healthy, manual and broken targets', async () => {
+  const zones = vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(['UTC', 'Asia/Tokyo']);
+  try {
+    const cases = ['2027-01-01', '2027-03-10'].map(expected => ({ args: [expected], expected }));
+    const billing = { module: './billing.ts', export: 'saveDueDate', kind: 'calendar-date', cases };
+    writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify({ targets: [
+      { ...billing, heldOut: [{ args: ['2028-02-29'], expected: '2028-02-29' }] },
+      { ...billing, export: 'correct', status: 'correct' },
+      { ...billing, export: 'manual', status: 'needs-human' },
+      { ...billing, export: 'missing' },
+      { ...billing, module: './missing.ts' },
+    ] }));
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }));
+    writeFileSync(join(repo, 'billing.ts'), `export const correct = (d: string) => d;
+export const saveDueDate = (d: string) => new Date(d + 'T00:00:00').toISOString().slice(0, 10);\n`);
+    writeFileSync(fake, `#!/usr/bin/env node
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+appendFileSync('${root}/tasks', JSON.stringify(readFileSync('task.md', 'utf8')) + '\\n');
+writeFileSync('billing.ts', readFileSync('billing.ts', 'utf8').replace(/new Date.*/, 'd;'));
+console.log('{}');`);
+    const dir = await night(repo, [fake], join(root, 'runs'));
+    const records = [0, 1, 2, 3, 4].map(i => JSON.parse(read(join(dir, `${i}.json`))));
+    expect(records.map(r => r.decision)).toEqual(['accept', 'pass', 'needs-human', 'harness-error', 'harness-error']);
+    expect(records[0]).toMatchObject({ module: './billing.ts', export: 'saveDueDate',
+      failingZonesBefore: 1, failingZonesAfter: 0, attempts: [{ patch: expect.stringContaining('+export const saveDueDate') }] });
+    const task = JSON.parse(read(join(root, 'tasks')));
+    for (const sample of cases) expect(task).toContain(sample.expected);
+    expect(task).not.toContain('2028-02-29');
+  } finally {
+    zones.mockRestore();
+  }
+}, 20000);
+
+it('rejects regressions in passing and held-out cases and keeps private feedback hidden', async () => {
+  const zones = vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(['UTC']);
+  try {
+    const good = { args: ['2027-04-01'], expected: '2027-04-01' };
+    writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify({ targets: [{
+      module: './dates.mjs', export: 'save', kind: 'calendar-date', allowedFiles: ['./dates.mjs'],
+      zones: ['UTC'], cases: [good, sample], heldOut: target.heldOut,
+    }] }));
+    writeFileSync(join(repo, 'dates.mjs'), "export const save = () => '2027-04-01';\n");
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+    writeFileSync(fake, `#!/usr/bin/env node
+import { writeFileSync, readFileSync } from 'node:fs';
+writeFileSync('${root}/last', readFileSync('task.md'));
+writeFileSync('dates.mjs', "export const save = () => '2027-01-01';\\n");
+console.log('{}');`);
+    const dir = await night(repo, [fake], join(root, 'runs'));
+    const record = JSON.parse(read(join(dir, '0.json')));
+    expect(record.decision).toBe('escalate');
+    expect(record.attempts[0].verdict.counterexamples).toMatchObject([good, target.heldOut[0]]);
+    const task = read(join(root, 'last'));
+    expect(task).toContain('Failed a private date case');
+    expect(task).not.toContain('2028-02-29');
+  } finally {
+    zones.mockRestore();
+  }
+}, 20000);
+
 it('keeps public targets in scratch and includes manifest edits in the rejected patch', async () => {
   writeFileSync(fake, `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -56,7 +116,7 @@ console.log('{}');`);
   expect(JSON.parse(read(join(dir, '2.json'))).attempts[0].patch).toContain('afterhours.targets.json');
 });
 
-it('records incomplete and malformed repairs and probes the next case', async () => {
+it('records incomplete and malformed repairs once for the whole function', async () => {
   writeFileSync(join(repo, 'afterhours.targets.json'), JSON.stringify([{ ...target,
     cases: [sample, { ...sample, expected: '2028-02-29' }] }]));
   writeFileSync(fake, `#!/usr/bin/env node
@@ -79,7 +139,8 @@ else {
     expect(attempt.stderr).toContain('diagnostic');
     expect(attempt.stderr.length).toBeLessThan(10000);
   }
-  expect(JSON.parse(read(join(dir, '1.json'))).decision).toBe('pass');
+  expect(record.job.cases).toHaveLength(2);
+  expect(record.failures).toHaveLength(1);
 });
 
 it('logs unexpected case errors and continues', async () => {

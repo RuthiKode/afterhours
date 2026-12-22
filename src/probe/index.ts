@@ -16,6 +16,7 @@ export interface ProbeInput {
 }
 
 export interface Outcome {
+  harnessError?: boolean;
   actual: Json;
   error: string | null;
 }
@@ -53,7 +54,7 @@ function evaluate(zone: string, payload: string, timeoutMs: number, cwd?: string
     });
     child.once('error', (error) => {
       clearTimeout(timer);
-      done({ actual: null, error: error.message });
+      done({ actual: null, error: error.message, harnessError: true });
     });
     // Exit may precede delivery of the last IPC message. Wait for channel closure.
     child.once('close', (code, signal) => {

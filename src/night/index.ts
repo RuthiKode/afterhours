@@ -24,9 +24,21 @@ function save(path: string, value: unknown) {
 
 function jobs(repo: string): Job[] {
   const manifest = JSON.parse(readFileSync(join(repo, 'afterhours.targets.json'), 'utf8'));
-  const targets: Job[] = Array.isArray(manifest) ? manifest : manifest.targets;
-  return targets.flatMap(target => target.kind === 'needs-human' ? [target] :
-    target.cases.map(sample => ({ ...target, cases: [sample] })));
+  const targets: (Omit<Job, 'exportName'> & { export: string; exportName?: string })[] =
+    Array.isArray(manifest) ? manifest : manifest.targets;
+  return targets.map(target => ({ ...target, exportName: target.export ?? target.exportName }));
+}
+
+function record(state: State, dir: string, log: Log, decision: string) {
+  const { queue, index, failures, attempts } = state;
+  const job = queue[index];
+  const summary = {
+    module: job.module, export: job.exportName, decision,
+    failingZonesBefore: new Set(failures.map(f => f.zone)).size,
+    failingZonesAfter: decision === 'accept' || decision === 'pass' ? 0 : null,
+  };
+  save(join(dir, `${index}.json`), { job, failures, attempts, ...summary });
+  log('decision', summary);
 }
 
 async function runCase(state: State, dir: string, command: string[], log: Log) {
@@ -44,17 +56,19 @@ async function runCase(state: State, dir: string, command: string[], log: Log) {
   };
   const flow = defineWorkflow({ name: `case-${index}`, steps: [
     inputStep(), tool('probe', async () => {
-      const sample = job.cases[0];
-      const results = await probe({ ...sample, modulePath: resolve(repo, job.module), cwd: repo,
-        exportName: job.exportName, zones: sample.zones ?? job.zones ?? Intl.supportedValuesOf('timeZone') });
-      state.failures = results.filter(r => !r.pass);
-      return { failing: state.failures.length > 0 };
+      state.failures = [];
+      for (const sample of job.cases) {
+        const results = await probe({ ...sample, modulePath: resolve(repo, job.module), cwd: repo,
+          exportName: job.exportName, zones: sample.zones ?? job.zones ?? Intl.supportedValuesOf('timeZone') });
+        state.failures.push(...results.filter(r => !r.pass));
+      }
+      return { failing: state.failures.length > 0 && !state.failures.some(f => f.harnessError) };
     }), agentStep('repair', worker), tool('verify', check), agentStep('repair2', worker), tool('verify2', check),
     tool('record', async () => {
       const verdict = attempts.at(-1)?.verdict;
-      const decision = !attempts.length ? 'pass' : verdict?.decision === 'accept' ? 'accept' : 'escalate';
-      save(join(dir, `${index}.json`), { job, failures: state.failures, attempts, decision });
-      log('decision', { decision });
+      const decision = state.failures.some(f => f.harnessError) ? 'harness-error' :
+        !attempts.length ? 'pass' : verdict?.decision === 'accept' ? 'accept' : 'escalate';
+      record(state, dir, log, decision);
       return { recorded: true };
     }), outputStep('output'),
   ], edges: [
@@ -102,12 +116,15 @@ export async function night(target: string | undefined, command = ['tirion'], ro
   log(target ? 'start' : 'resume');
   while (state.index < state.queue.length) {
     const job = state.queue[state.index];
-    if (job.kind === 'needs-human') log('needs-human', { exportName: job.exportName });
-    else if (state.checkpoint?.phase !== 'finished') {
+    if (job.status === 'needs-human' || job.kind === 'needs-human') {
+      log('needs-human', { exportName: job.exportName });
+      record(state, dir, log, 'needs-human');
+    } else if (state.checkpoint?.phase !== 'finished') {
       try {
         await runCase(state, dir, command, log);
       } catch (error) {
         log('case-error', { error: String(error) });
+        record(state, dir, log, 'harness-error');
       }
     }
     state.index++;

@@ -6,6 +6,7 @@ import { copyRepo, type Target, type TestCase, type Verdict } from '../verify/in
 import type { ProbeResult } from '../probe/index.ts';
 
 export interface Job extends Target {
+  status?: 'correct' | 'needs-human';
   allowedFiles?: string[];
   heldOut?: TestCase[];
   zones?: string[];

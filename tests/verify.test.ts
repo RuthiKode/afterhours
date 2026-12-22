@@ -25,6 +25,14 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(input.repoPath, { recursive: true, force: true }));
 
+it('rejects verification without any cases', async () => {
+  input.target.cases = [];
+  delete input.originalFailures;
+  expect(await verify(input)).toMatchObject({ decision: 'reject', counterexamples: [
+    { stage: 'probe', error: expect.stringContaining('No cases') },
+  ] });
+});
+
 it('rejects local noon even though it fixes Tokyo', async () => {
   input.patch = patch('dates.js', original, original.replace('T00', 'T12'));
   const result = await verify(input);

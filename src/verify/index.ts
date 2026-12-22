@@ -48,7 +48,8 @@ function apply(cwd: string, patch: string, allowed: readonly string[]) {
   const changed = git(['diff', '--cached', '--no-renames', '--name-only', '-z', before]).split('\0').filter(Boolean);
   if (!changed.length) throw new Error('Patch changed no files');
   const protectedPath = /(^|\/)(afterhours\.targets\.json|__tests__|tests?|specs?)(\/|[._-]|$)|[._-](test|spec)s?\./i;
-  const forbidden = changed.filter(path => !allowed.includes(path) || protectedPath.test(path));
+  const allowedPaths = new Set(allowed.map(path => path.replace(/^(\.\/)+/, '')));
+  const forbidden = changed.filter(path => !allowedPaths.has(path) || protectedPath.test(path));
   if (forbidden.length) throw new Error(`Forbidden changes: ${forbidden.join(', ')}`);
 }
 
