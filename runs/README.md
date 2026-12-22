@@ -22,7 +22,9 @@ Files:
 - `events.jsonl`: event log, one JSON object per line
 - `state.json`: final state
 - `patches/`: the accepted diffs
-- `report.html`: morning report (download it and open in a browser)
 
 These files are unmodified. The per-function record files (about 15 MB) are not committed
 because their reproduction commands contain the local home directory path.
+
+The HTML morning report is generated output, so it is not committed.
+`npm run report` writes it from a local run folder.
