@@ -27,4 +27,6 @@ These files are unmodified. The per-function record files (about 15 MB) are not 
 because their reproduction commands contain the local home directory path.
 
 The HTML morning report is generated output, so it is not committed.
-`npm run report` writes it from a local run folder.
+`npm run report` builds it from a complete local run folder, including the record files left
+out above, so it cannot be rebuilt from this repository alone. Screenshots are in the
+[main README](../README.md#morning-report-from-a-real-run).

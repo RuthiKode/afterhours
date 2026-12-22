@@ -2,6 +2,18 @@
 
 Afterhours checks JavaScript and TypeScript functions for date bugs that a UTC-only test suite can miss. For example, converting local midnight to an ISO timestamp can move a billing date back one day in Tokyo. Afterhours asks Tirion for a fix, tries to disprove it, and saves a diff for review rather than applying it to your checkout.
 
+## Morning report from a real run
+
+One unattended run, 22-23 December 2026, 6 h 15 min, on commit `57fa7f2` against the [demo app](https://github.com/RuthiKode/afterhours-demo-app) with seeded bugs. Six repairs were accepted, one correct function passed and one ambiguous function went to a human. Repairs took about 8 minutes; the rest of the run was scheduled re-verification. [Run log](runs/README.md).
+
+Zones where at least one check failed, before repair:
+
+![Morning report, world map before repair](docs/report-before.png)
+
+The same zones after repair:
+
+![Morning report, world map after repair](docs/report-after.png)
+
 ## The four steps
 
 1. **Probe.** Run each visible example in a fresh Node process per time zone. Compare the result with the manifest's expected value and record failures with reproduction commands.
@@ -16,6 +28,9 @@ Use Linux or WSL2 with Node 22.18+, npm alongside Node, system Git, installed pr
 Pass `--target` a directory **name**, not a path. It must name a real directory directly under your home directory, not a symlink. Start with an ASCII letter or digit and use only letters, digits, dots, underscores and hyphens. For example, use `demo` for `~/demo`; `/home/x/demo` and `../demo` are rejected.
 
 ```sh
+# Install
+npm ci
+
 # One pass
 npm run night -- --target afterhours-demo-app
 
