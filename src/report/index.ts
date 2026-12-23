@@ -37,12 +37,18 @@ function results(d: Decision) {
   return { before, after, measured, probed, coverage };
 }
 
+function gateDetails({ gate, pull }: Attempt) {
+  if (!gate) return '';
+  const pr = pull ? `${escape(pull.url)} · ${escape(pull.sha)}` : 'No PR recorded';
+  return `<p>${pr} · SonarQube ${escape(gate.status)} · issues: ${escape(gate.issueCount ?? 'unknown')}</p>`;
+}
+
 function details(d: Decision) {
   const { before, after, measured, probed } = results(d);
   const attempts = [...d.attempts, ...d.recheck ? [d.recheck] : []].map((a, i) => {
-    const reason = a.error ?? a.verdict?.counterexamples;
+    const reason = a.error ?? a.gate?.feedback ?? a.verdict?.counterexamples;
     const label = d.recheck ? 'Re-verification' : `Attempt ${i + 1}`;
-    return `<details><summary>${label} · ${escape(a.verdict?.decision ?? 'unverified')}</summary>
+    return `<details><summary>${label} · ${escape(a.gate?.decision ?? a.verdict?.decision ?? 'unverified')}</summary>${gateDetails(a)}
       <pre>${escape(a.patch || 'No diff recorded')}</pre>${reason?.length ?
         `<h4>Counterexamples / errors</h4><pre>${escape(JSON.stringify(reason, null, 2))}</pre>` : ''}</details>`;
   }).join('');

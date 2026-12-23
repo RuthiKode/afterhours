@@ -34,7 +34,7 @@ export function copyRepo(repo: string, cwd: string) {
   }
 }
 
-function apply(cwd: string, patch: string, allowed: readonly string[]) {
+export function apply(cwd: string, patch: string, allowed: readonly string[]) {
   function git(args: string[], input?: string) {
     const result = spawnSync(gitPath, args, { cwd, input, encoding: 'utf8' });
     if (result.error) throw result.error;
@@ -52,6 +52,7 @@ function apply(cwd: string, patch: string, allowed: readonly string[]) {
   const allowedPaths = new Set(allowed.map(path => path.replace(/^(\.\/)+/, '')));
   const forbidden = changed.filter(path => !allowedPaths.has(path) || protectedPath.test(path));
   if (forbidden.length) throw new Error(`Forbidden changes: ${forbidden.join(', ')}`);
+  return { changed, before, git };
 }
 
 async function checkCases(cwd: string, input: VerifyInput): Promise<Failure[]> {

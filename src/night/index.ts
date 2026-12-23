@@ -11,7 +11,10 @@ import { probe, type ProbeResult } from '../probe/index.ts';
 import { verify } from '../verify/index.ts';
 import { repair, type Attempt, type Job, type Log } from './repair.ts';
 
+import { gate, validate, type Config } from '../gate/index.ts';
+
 interface State {
+  gate?: Config;
   cycle: number;
   deadline?: number;
   interval: number;
@@ -73,12 +76,13 @@ function validateJob(repo: string, job: Job) {
   }
 }
 
-function jobs(repo: string): Job[] {
+function jobs(repo: string, enabled = false) {
   const file = manifestPath(repo);
   const manifest = JSON.parse(readFileSync(file, 'utf8'));
   const targets: (Omit<Job, 'exportName'> & { export: string; exportName?: string })[] =
     Array.isArray(manifest) ? manifest : manifest.targets;
-  return targets.map(target => ({ ...target, exportName: target.export ?? target.exportName }));
+  const queue: Job[] = targets.map(target => ({ ...target, exportName: target.export ?? target.exportName }));
+  return { queue, gate: enabled ? validate(manifest.gate ?? {}) : undefined };
 }
 
 function decisionFile({ cycle, index }: State) {
@@ -122,6 +126,30 @@ function verifyPatch(state: State, repo: string, patch: string) {
     heldOut: job.heldOut ?? [], allowedFiles: job.allowedFiles ?? [job.module] });
 }
 
+function outcome(state: State) {
+  if (state.failures.some(f => f.harnessError)) return 'harness-error';
+  const attempt = state.attempts.at(-1);
+  if (!attempt) return 'pass';
+  if (attempt.verdict?.decision !== 'accept') return 'escalate';
+  const decision = state.gate ? attempt.gate?.decision ?? 'gate-unverified' : 'accept';
+  return decision === 'reject' ? 'escalate' : decision;
+}
+
+async function checkGate(state: State, repo: string, dir: string, log: Log) {
+  const attempt = state.attempts.at(-1)!;
+  if (!state.gate || attempt.verdict?.decision !== 'accept') return { retry: false };
+  const job = state.queue[state.index];
+  const change = { repo, run: basename(dir), job, patch: attempt.patch };
+  attempt.gate = await gate(state.gate, change, attempt.pull, pull => {
+    attempt.pull = pull;
+    save(dir, 'state.json', state);
+    log('pull', { exportName: job.exportName, ...pull });
+  });
+  const { status, issueCount, decision } = attempt.gate;
+  log('gate', { exportName: job.exportName, ...attempt.pull, status, issueCount, decision });
+  return { retry: decision === 'reject' && state.attempts.length < 2 };
+}
+
 async function runCase(state: State, repo: string, dir: string, command: string[], log: Log) {
   const { queue, index, attempts } = state;
   const job = queue[index];
@@ -130,10 +158,14 @@ async function runCase(state: State, repo: string, dir: string, command: string[
     toolStep(name, { name, description: name, inputSchema: { type: 'object' }, execute }, { arguments: {} });
   const check = async () => {
     const attempt = attempts.at(-1)!;
-    if (attempt.error) return { retry: attempts.length < 2 };
-    attempt.verdict = await verifyPatch(state, repo, attempt.patch);
-    return { retry: attempt.verdict.decision === 'reject' && attempts.length < 2 };
+    if (!attempt.error) attempt.verdict = await verifyPatch(state, repo, attempt.patch);
+    const accepted = attempt.verdict?.decision === 'accept';
+    return { accepted, retry: !accepted && attempts.length < 2 };
   };
+  const publish = () => checkGate(state, repo, dir, log);
+  const retry = (from: string) => workflowEdge(from, 'repair2', { condition: { path: 'output.content.retry' } });
+  const recordAfter = (from: string) => workflowEdge(from, 'record', { kind: 'fallback' });
+  const accepted = (from: string, to: string) => workflowEdge(from, to, { condition: { path: 'output.content.accepted' } });
   const flow = defineWorkflow({ name: `case-${index}`, steps: [
     inputStep(), tool('probe', async () => {
       state.failures = [];
@@ -144,21 +176,19 @@ async function runCase(state: State, repo: string, dir: string, command: string[
       }
       return { failing: state.failures.length > 0 && !state.failures.some(f => f.harnessError) };
     }), agentStep('repair', worker), tool('verify', check), agentStep('repair2', worker), tool('verify2', check),
+    ...state.gate ? [tool('gate', publish), tool('gate2', publish)] : [],
     tool('record', async () => {
-      const verdict = attempts.at(-1)?.verdict;
-      const decision = state.failures.some(f => f.harnessError) ? 'harness-error' :
-        !attempts.length ? 'pass' : verdict?.decision === 'accept' ? 'accept' : 'escalate';
-      record(state, dir, log, decision);
+      record(state, dir, log, outcome(state));
       return { recorded: true };
     }), outputStep('output'),
   ], edges: [
     workflowEdge('input', 'probe'),
     workflowEdge('probe', 'repair', { condition: { path: 'output.content.failing' } }),
-    workflowEdge('probe', 'record', { kind: 'fallback' }),
-    workflowEdge('repair', 'verify'),
-    workflowEdge('verify', 'repair2', { condition: { path: 'output.content.retry' } }),
-    workflowEdge('verify', 'record', { kind: 'fallback' }),
-    workflowEdge('repair2', 'verify2'), workflowEdge('verify2', 'record'), workflowEdge('record', 'output'),
+    recordAfter('probe'), workflowEdge('repair', 'verify'), retry('verify'),
+    ...state.gate ? [accepted('verify', 'gate'), retry('gate'), recordAfter('gate'),
+      accepted('verify2', 'gate2'), workflowEdge('gate2', 'record')] : [],
+    recordAfter('verify'), workflowEdge('repair2', 'verify2'),
+    state.gate ? recordAfter('verify2') : workflowEdge('verify2', 'record'), workflowEdge('record', 'output'),
   ] });
   const app = createOmega({ tools: flow.tools, providers: [{ id: 'tirion', supports: ['text'], async generate() {
     const attempt = await repair(repo, join(dir, '.afterhours-work'), job, state.failures, attempts.at(-1), command, log);
@@ -241,7 +271,7 @@ async function processItem(state: State, repo: string, dir: string, command: str
         log('reverify', { exportName: job.exportName });
         const verdict = await verifyPatch(state, repo, patch);
         record(state, dir, log, verdict.decision === 'accept' ? 'accept' : 'regression', { patch, verdict });
-      } else if (last.decision !== 'escalate' || state.retries[key] >= 2) return;
+      } else if (state.gate || last.decision !== 'escalate' || state.retries[key] >= 2) return;
       else log('retry', { exportName: job.exportName, retry: (state.retries[key] ?? 0) + 1 });
     }
     if (job.status === 'needs-human' || job.kind === 'needs-human') {
@@ -263,9 +293,9 @@ async function processItem(state: State, repo: string, dir: string, command: str
 }
 
 export async function night(target: string | undefined, command = ['tirion'], root = 'runs',
-  { hours = 0, intervalMinutes = 20 } = {}, home = userInfo().homedir) {
+  { hours = 0, intervalMinutes = 20, gate: enabled = false } = {}, home = userInfo().homedir) {
   const initial = target === undefined ? undefined : {
-    repo: target, queue: jobs(targetDirectory(target, home)), index: 0, attempts: [], failures: [],
+    repo: target, ...jobs(targetDirectory(target, home), enabled), index: 0, attempts: [], failures: [],
     deadline: hours ? Date.now() + hours * 3_600_000 : undefined, commit: head(target, home),
   };
   const { base, id, dir } = openRun(root, target !== undefined);
@@ -305,7 +335,7 @@ export async function night(target: string | undefined, command = ['tirion'], ro
     const commit = head(state.repo, home);
     const changed = commit !== state.commit;
     if (changed) {
-      state.queue = jobs(targetDirectory(state.repo, home));
+      state.queue = jobs(targetDirectory(state.repo, home)).queue;
       state.latest = {};
       state.commit = commit;
     }
@@ -322,7 +352,7 @@ export async function night(target: string | undefined, command = ['tirion'], ro
 }
 
 export async function main(home = userInfo().homedir) {
-  const { values } = parseArgs({ options: { target: { type: 'string' }, resume: { type: 'boolean' },
+  const { values } = parseArgs({ options: { gate: { type: 'boolean' }, target: { type: 'string' }, resume: { type: 'boolean' },
     hours: { type: 'string' }, 'interval-minutes': { type: 'string' } } });
   if (!!values.resume === (values.target !== undefined)) throw new Error('Expected --target <directory name> or --resume');
   const hours = Number(values.hours ?? 0);
@@ -330,7 +360,7 @@ export async function main(home = userInfo().homedir) {
   if (![hours, intervalMinutes].every(Number.isFinite) || (values.hours !== undefined && hours <= 0)
     || intervalMinutes * 60_000 < 1) throw new Error('Expected positive hours and interval');
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(0));
-  console.log(await night(values.target, undefined, 'runs', { hours, intervalMinutes }, home));
+  console.log(await night(values.target, undefined, 'runs', { hours, intervalMinutes, gate: values.gate }, home));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

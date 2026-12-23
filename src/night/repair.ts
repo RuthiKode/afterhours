@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { copyRepo, type Target, type TestCase, type Verdict } from '../verify/index.ts';
+import type { Pull, Result } from '../gate/index.ts';
 import type { ProbeResult } from '../probe/index.ts';
 
 export interface Job extends Target {
@@ -13,6 +14,8 @@ export interface Job extends Target {
   zones?: string[];
 }
 export interface Attempt {
+  pull?: Pull;
+  gate?: Result;
   patch: string;
   error?: string;
   stderr?: string;
@@ -24,7 +27,7 @@ export interface Attempt {
 export type Log = (event: string, data?: object) => void;
 
 function task(job: Job, failures: ProbeResult[], previous?: Attempt) {
-  const feedback = previous?.verdict?.counterexamples.map(example => {
+  const feedback = previous?.gate?.feedback ?? previous?.verdict?.counterexamples.map(example => {
     if ('stage' in example) return example;
     if (!job.cases.some(c => JSON.stringify(c.args) === JSON.stringify(example.args))) {
       return { error: 'Failed a private date case. Generalize the fix.' };
