@@ -1,5 +1,27 @@
 # Run logs
 
+## 1797995254294: unattended run with the SonarQube gate, 23 December 2026
+
+Target: [afterhours-demo-app](https://github.com/RuthiKode/afterhours-demo-app) at `c97f889`, whose bugs are seeded on purpose.
+Afterhours code: commit `f358be1`.
+Command: `npm run night -- --target afterhours-demo-app --hours 6.25 --interval-minutes 20 --gate`
+Log: [events.jsonl](1797995254294-d6e36f5c-cedd-42d2-bdca-18620fcdcb8d/events.jsonl)
+
+| | |
+|---|---|
+| Start | 2026-12-23 03:07:34 UTC (08:37 IST) |
+| End | 2026-12-23 09:22:37 UTC (14:52 IST), at the deadline |
+| First cycle | 8 functions: 5 repairs accepted through the gate, 1 gate unverified, 1 passed unchanged, 1 sent to a human |
+| Pull requests | [8 to 13](https://github.com/RuthiKode/afterhours-demo-app/pulls) on the demo app, left open for review |
+| Rest of the run | scheduled re-verification every 20 minutes: 75 re-checks, all accepted |
+| Longest gap between events | 20 minutes |
+| Restarts | none |
+
+What went wrong: the gate for `saveDueDate` (pull request 8) ended as `gate-unverified` within seconds of opening it.
+The fix passed local verification, but Afterhours did not accept it, saved no accepted patch and did not re-check it.
+SonarQube Cloud shows that pull request passing when checked after the run.
+The cause is not known: the gate code discards the error, and a single failed request ends the gate without a retry.
+
 ## 1797958251366: unattended run, 22–23 December 2026
 
 Target: [afterhours-demo-app](https://github.com/RuthiKode/afterhours-demo-app) at `f2b2b4b`, whose bugs are seeded on purpose.

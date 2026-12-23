@@ -4,7 +4,10 @@ Afterhours checks JavaScript and TypeScript functions for date bugs that a UTC-o
 
 ## Morning report from a real run
 
-One unattended run, 22-23 December 2026, 6 h 15 min, on commit `57fa7f2` against the [demo app](https://github.com/RuthiKode/afterhours-demo-app) with seeded bugs. Six repairs were accepted, one correct function passed and one ambiguous function went to a human. Repairs took about 8 minutes; the rest of the run was scheduled re-verification. [Run log](runs/README.md). [Download the full HTML report](https://github.com/RuthiKode/afterhours/releases/download/run-2026-12-22/afterhours-morning-report.html) and open it in a browser.
+Two unattended runs of 6 h 15 min each against the [demo app](https://github.com/RuthiKode/afterhours-demo-app) with seeded bugs. Both [run logs](runs/README.md) are in this repository.
+
+- **With the SonarQube gate** (23 December 2026, commit `f358be1`): five repairs were accepted on pull requests that passed the gate with 0 issues. One repair stayed `gate-unverified` and was not accepted. One correct function passed and one ambiguous function went to a human.
+- **Without the gate** (22-23 December 2026, commit `57fa7f2`): six repairs were accepted, one function passed and one went to a human. The screenshots below and the [full HTML report](https://github.com/RuthiKode/afterhours/releases/download/run-2026-12-22/afterhours-morning-report.html) come from this run.
 
 Zones where at least one check failed, before repair:
 

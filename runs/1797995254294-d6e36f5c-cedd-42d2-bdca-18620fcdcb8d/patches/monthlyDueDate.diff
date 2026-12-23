@@ -1,0 +1,16 @@
+diff --git a/billing.ts b/billing.ts
+index a992f88..e6274bc 100644
+--- a/billing.ts
++++ b/billing.ts
+@@ -16,8 +16,9 @@ export function dueDay(dueDate: string): number {
+ 
+ // Short months bill on their last day, without changing the plan's usual day.
+ export function monthlyDueDate(year: number, month: number, billingDay: number): string {
+-  const lastDay = new Date(Date.UTC(year, month, 0)).getDate();
+-  return localDate(new Date(year, month - 1, Math.min(billingDay, lastDay)));
++  const dueDate = new Date(Date.UTC(year, month, 0));
++  dueDate.setUTCDate(Math.min(billingDay, dueDate.getUTCDate()));
++  return dueDate.toISOString().slice(0, 10);
+ }
+ 
+ // Anniversary in the following year; Feb 29 renews on Feb 28 in common years.
