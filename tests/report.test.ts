@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -65,6 +66,13 @@ it('shows observed failures without inferring passes from a rejected attempt', (
   const page = render();
   expect(page).toContain('Failing after: 1 · Europe/London');
   expect(page).toContain('b-fail a-unknown');
+});
+
+it('restricts the CSP to the exact inline stylesheet', () => {
+  const page = render();
+  const css = page.match(/<style>(.*?)<\/style>/s)![1];
+  const hash = createHash('sha256').update(css).digest('base64');
+  expect(page).toContain(`content="default-src 'none'; style-src 'sha256-${hash}'"`);
 });
 
 it('handles an empty run or interrupted event stream', () => {

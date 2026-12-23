@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { openRun, runPath, writeArtifact } from '../runs.ts';
 import { fileURLToPath } from 'node:url';
@@ -128,9 +129,10 @@ export function report(root = 'runs') {
   const status = !end ? 'Unfinished' : end.pending ? `Deadline reached · ${end.pending} pending` : 'Complete';
   const metrics = [[current.length, 'functions'], [accepted, 'accepted'], [human.length, 'need review'], [count, 'Tirion tokens']];
   const summary = `${status} · ${metrics.map(m => m.join(' ')).join(' · ')}`;
+  const styleHash = createHash('sha256').update(style).digest('base64');
   const out = writeArtifact(dir, 'report.html', `<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-${styleHash}'">
     <title>Afterhours · Morning report</title><style>${style}</style><body>
     <header>AFTERHOURS / ${escape(status)}</header><h1>Morning report</h1><small>${escape(id)}</small>
     <main>${metrics.map(([n, label]) => `<div><b>${escape(n)}</b>${label}</div>`).join('')}</main>
