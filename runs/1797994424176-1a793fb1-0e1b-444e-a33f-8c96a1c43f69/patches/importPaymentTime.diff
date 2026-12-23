@@ -1,0 +1,14 @@
+diff --git a/billing.ts b/billing.ts
+index a992f88..351ece7 100644
+--- a/billing.ts
++++ b/billing.ts
+@@ -31,7 +31,8 @@ export function annualExpiry(start: string): string {
+ 
+ // Import a processor's UTC timestamp supplied without a zone suffix.
+ export function importPaymentTime(timestamp: string): string {
+-  return new Date(timestamp).toISOString();
++  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp);
++  return new Date(hasZone ? timestamp : `${timestamp}Z`).toISOString();
+ }
+ 
+ // Repeat tomorrow at the same wall-clock time in the scheduler's zone.

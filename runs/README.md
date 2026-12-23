@@ -30,3 +30,11 @@ The HTML morning report is generated output, so it is not committed.
 `npm run report` builds it from a complete local run folder, including the record files left
 out above, so it cannot be rebuilt from this repository alone. Screenshots are in the
 [main README](../README.md#morning-report-from-a-real-run).
+
+## 1797994424176: rehearsal of the SonarQube gate, 23 December 2026
+
+Not the six-hour run: one pass with `--gate` on commit `f358be1`, demo app at `c97f889`.
+It opened pull requests [2 to 7](https://github.com/RuthiKode/afterhours-demo-app/pulls?q=is%3Apr) on the demo app.
+All six passed the gate with 0 issues, so the path that sends findings back to repair was not exercised here; tests cover it.
+The process was cut off while waiting for SonarQube on pull request 6. `npm run resume` (the `resume` event)
+reused that pull request and did not open a second one. The pull requests were closed afterwards.
