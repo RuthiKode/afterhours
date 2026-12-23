@@ -4,7 +4,7 @@ Afterhours checks JavaScript and TypeScript functions for date bugs that a UTC-o
 
 ## Morning report from a real run
 
-One unattended run, 22-23 December 2026, 6 h 15 min, on commit `57fa7f2` against the [demo app](https://github.com/RuthiKode/afterhours-demo-app) with seeded bugs. Six repairs were accepted, one correct function passed and one ambiguous function went to a human. Repairs took about 8 minutes; the rest of the run was scheduled re-verification. [Run log](runs/README.md).
+One unattended run, 22-23 December 2026, 6 h 15 min, on commit `57fa7f2` against the [demo app](https://github.com/RuthiKode/afterhours-demo-app) with seeded bugs. Six repairs were accepted, one correct function passed and one ambiguous function went to a human. Repairs took about 8 minutes; the rest of the run was scheduled re-verification. [Run log](runs/README.md). [Download the full HTML report](https://github.com/RuthiKode/afterhours/releases/download/run-2026-12-22/afterhours-morning-report.html) and open it in a browser.
 
 Zones where at least one check failed, before repair:
 
