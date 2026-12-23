@@ -145,8 +145,8 @@ async function checkGate(state: State, repo: string, dir: string, log: Log) {
     save(dir, 'state.json', state);
     log('pull', { exportName: job.exportName, ...pull });
   });
-  const { status, issueCount, decision } = attempt.gate;
-  log('gate', { exportName: job.exportName, ...attempt.pull, status, issueCount, decision });
+  const { status, issueCount, decision, reason } = attempt.gate;
+  log('gate', { exportName: job.exportName, ...attempt.pull, status, issueCount, decision, reason });
   return { retry: decision === 'reject' && state.attempts.length < 2 };
 }
 

@@ -21,6 +21,8 @@ What went wrong: the gate for `saveDueDate` (pull request 8) ended as `gate-unve
 The fix passed local verification, but Afterhours did not accept it, saved no accepted patch and did not re-check it.
 SonarQube Cloud shows that pull request passing when checked after the run.
 The cause is not known: the gate code discards the error, and a single failed request ends the gate without a retry.
+Tirion fixed this after the run: failed requests are now retried, and an unverified gate records a reason.
+The fix has not been through a long run.
 
 ## 1797958251366: unattended run, 22–23 December 2026
 

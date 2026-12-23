@@ -38,7 +38,11 @@ function github(path: string, init: RequestInit) {
 
 let branch: string, originalBlob: string;
 function sonar(path: string) {
-  if (scenario === 'error') throw new Error(secret);
+  if (scenario === 'error' || (scenario === 'transient' && !pause.mock.calls.length)) throw new Error(secret);
+  if (path.endsWith('/search') && (scenario === 'outage' || (scenario === 'transient' && pause.mock.calls.length === 1))) {
+    return new Response(secret, { status: 503 });
+  }
+  if (scenario === 'invalid' && path.endsWith('/search')) return Response.json({ issues: [], total: -1 });
   if (path.endsWith('/list')) {
     const dir = join(runs, json(join(runs, 'latest.json')));
     snapshot = read(join(dir, 'state.json'));
@@ -94,12 +98,12 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-it.each(['pass', 'repair', 'twice', 'timeout', 'stale', 'error', 'none'])('gates a verified patch: %s', async mode => {
+it.each(['pass', 'repair', 'twice', 'timeout', 'stale', 'error', 'none', 'transient', 'outage', 'invalid'])('gates a verified patch: %s', async mode => {
   scenario = mode;
   const dir = await run('repo');
   const decision = json(join(dir, '0.json'));
   const retries = ['repair', 'twice'].includes(mode);
-  const expected = mode === 'twice' ? 'escalate' : ['repair', 'pass'].includes(mode) ? 'accept' : 'gate-unverified';
+  const expected = mode === 'twice' ? 'escalate' : ['repair', 'pass', 'transient'].includes(mode) ? 'accept' : 'gate-unverified';
   expect(decision.decision).toBe(expected);
   expect(decision.attempts).toHaveLength(retries ? 2 : 1);
   expect(opened).toBe(1);
@@ -107,7 +111,17 @@ it.each(['pass', 'repair', 'twice', 'timeout', 'stale', 'error', 'none'])('gates
   expect(branch).toMatch(/^refs\/heads\/afterhours\/[a-f0-9]{8}\/save$/);
   expect(read(join(repo, 'dates.mjs'))).toBe(original);
   if (retries) expect(read(join(root, 'task'))).toContain('"rule":"js:S1","message":"Fix this","file":"dates.mjs","line":1');
-  if (['timeout', 'stale'].includes(mode)) expect(pause).toHaveBeenCalledTimes(45);
+  if (['timeout', 'stale', 'error'].includes(mode)) expect(pause).toHaveBeenCalledTimes(45);
+  if (mode === 'transient' || mode === 'outage') expect(pause).toHaveBeenCalledTimes(2);
+  if (expected === 'gate-unverified') {
+    const reasons: Record<string, string> = {
+      timeout: 'no-matching-analysis', stale: 'no-matching-analysis', error: 'sonar-request-failed',
+      outage: 'sonar-request-failed', invalid: 'invalid-analysis', none: 'gate-none',
+    };
+    expect(decision.attempts[0].gate.reason).toBe(reasons[mode]);
+    const events = read(join(dir, 'events.jsonl')).trim().split('\n').map(line => JSON.parse(line));
+    expect(events).toContainEqual(expect.objectContaining({ event: 'gate', decision: expected, reason: reasons[mode] }));
+  }
   for (const file of ['events.jsonl', 'state.json', '0.json']) expect(read(join(dir, file))).not.toContain(secret);
   for (const [url, init] of request.mock.calls) {
     expect(init.redirect).toBe('error');

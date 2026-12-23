@@ -9,28 +9,44 @@ export interface Result {
   status: 'OK' | 'ERROR' | 'NONE' | 'unverified';
   issueCount: number | null;
   decision: 'accept' | 'reject' | 'gate-unverified';
+  reason?: 'publish-failed' | 'sonar-request-failed' | 'no-matching-analysis' | 'invalid-analysis' | 'gate-none';
   feedback?: object[];
 }
 
-async function sonar(path: string, deadline: number) {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new Error('Analysis timeout');
-  const response = await fetch(`https://sonarcloud.io/api/${path}`, {
-    redirect: 'error', signal: AbortSignal.timeout(Math.min(30_000, remaining)),
-  });
-  if (!response.ok) throw new Error('Sonar request failed');
-  return response.json();
+class RequestFailed extends Error {}
+
+async function sonar(path: string, deadline: number, attempts = 3) {
+  for (let i = 0; i < attempts && Date.now() < deadline; i++) {
+    try {
+      const response = await fetch(`https://sonarcloud.io/api/${path}`, {
+        redirect: 'error', signal: AbortSignal.timeout(Math.max(1, Math.min(30_000, deadline - Date.now()))),
+      });
+      if (response.ok) return await response.json();
+    } catch (error) {
+      if (error instanceof SyntaxError) throw error;
+    }
+    if (i + 1 < attempts) await sleep(Math.max(0, Math.min(2_000, deadline - Date.now())));
+  }
+  throw new RequestFailed();
 }
 
 async function waitForHead(project: string, pull: Pull) {
   const deadline = Date.now() + 900_000;
-  for (let poll = 0; poll < 45; poll++) {
-    const { pullRequests }: { pullRequests: Analysis[] } = await sonar(`project_pull_requests/list?project=${project}`, deadline);
-    const analysis = pullRequests.find(pr => String(pr.key) === String(pull.number));
-    if (analysis?.commit?.sha === pull.sha) return;
+  let failed = false;
+  for (let poll = 0; poll < 45 && Date.now() < deadline; poll++) {
+    try {
+      const { pullRequests }: { pullRequests: Analysis[] } = await sonar(`project_pull_requests/list?project=${project}`, deadline, 1);
+      const analysis = pullRequests.find(pr => String(pr.key) === String(pull.number));
+      if (analysis?.commit?.sha === pull.sha) return true;
+      failed = false;
+    } catch (error) {
+      if (!(error instanceof RequestFailed)) throw error;
+      failed = true;
+    }
     await sleep(Math.max(0, Math.min(20_000, deadline - Date.now())));
   }
-  throw new Error('No matching analysis');
+  if (failed) throw new RequestFailed();
+  return false;
 }
 
 function finding({ rule, message, component, line }: Issue) {
@@ -49,13 +65,14 @@ async function results(project: string, number: number): Promise<Result> {
   if (!Number.isSafeInteger(issueCount) || issueCount < feedback.length || !['OK', 'ERROR', 'NONE'].includes(status)) {
     throw new Error('Invalid analysis');
   }
-  if (status === 'NONE') return { status, issueCount, decision: 'gate-unverified' };
+  if (status === 'NONE') return { status, issueCount, decision: 'gate-unverified', reason: 'gate-none' };
   if (status === 'OK' && !issueCount) return { status, issueCount, decision: 'accept' };
   if (!feedback.length) feedback.push({ stage: 'gate', status, issueCount });
   return { status, issueCount, decision: 'reject', feedback };
 }
 
 export async function gate(config: Config, change: Change, saved: Pull | undefined, checkpoint: (pull: Pull) => void): Promise<Result> {
+  let reason: Result['reason'] = 'publish-failed';
   try {
     const validated = validate(config);
     const pull = saved ?? await publish(validated, change);
@@ -63,10 +80,12 @@ export async function gate(config: Config, change: Change, saved: Pull | undefin
     sha(pull.sha);
     if (!Number.isSafeInteger(pull.number) || pull.number <= 0) throw new Error('Invalid saved PR');
     const project = encodeURIComponent(validated.sonarProject);
-    await waitForHead(project, pull);
-    return await results(project, pull.number);
-  } catch {
+    reason = 'invalid-analysis';
+    if (await waitForHead(project, pull)) return await results(project, pull.number);
+    reason = 'no-matching-analysis';
+  } catch (error) {
     // Never propagate request errors, headers or response bodies into run artifacts.
-    return { status: 'unverified', issueCount: null, decision: 'gate-unverified' };
+    if (error instanceof RequestFailed) reason = 'sonar-request-failed';
   }
+  return { status: 'unverified', issueCount: null, decision: 'gate-unverified', reason };
 }
